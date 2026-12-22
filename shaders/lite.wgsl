@@ -49,7 +49,7 @@ fn plain(h: Hit, p: vec3f, fw: f32) -> vec4f { // colour, and how much the surfa
 fn sunOn(p: vec3f, n: vec3f, id: i32) -> vec3f {
   let ndl = max(dot(n, V.sun.xyz), 0.0); let L = V.L.xyz; if (id == FLOOR || (id == PLINTH && n.y > 0.5)) { return floorMap(p.xz); } if (id == PLINTH || id == FRAME) { return vec3f(ndl); }
   if (id == GROUND) { let uv = (p.xz - L.xz * 0.5) / V.gext * 0.5 + 0.5; let e = textureSampleLevel(cauGround, smp, uv, 0.0).rgb * smoothstep(0.5, 0.44, max(abs(uv.x - 0.5), abs(uv.y - 0.5))); let m = V.margin;
-    let b = boxHit(p, V.sun.xyz, vec3f(-m, V.gy, -m), vec3f(L.x + m, L.y, L.z + m)); return e + select(vec3f(ndl), vec3f(0.0), b.x < b.y && b.y > 0.0); }
+    let b = boxHit(p, V.sun.xyz, vec3f(-m, V.gy, -m), vec3f(L.x + m, 0.0, L.z + m)); let t = boxHit(p, V.sun.xyz, vec3f(0.0), L); return e + select(vec3f(ndl), vec3f(0.0), (b.x < b.y && b.y > 0.0) || (t.x < t.y && t.y > 0.0)); }
   let d = p - L * 0.5; let e = textureSampleLevel(cauLight, smp, vec2f(dot(d, V.su.xyz), dot(d, V.sv.xyz)) / V.lext * 0.5 + 0.5, 0.0); return e.rgb * ndl * smoothstep(0.22, 0.08, abs(e.a / max(e.g, 1e-4) - dot(d, V.sun.xyz)));
 }
 fn shade(h: Hit, p: vec3f, rd: vec3f, inside: bool, fw: f32) -> vec3f {
@@ -75,14 +75,15 @@ fn cloudy(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, first: bool, T: ptr<fun
   let o = ro * sc; let inv = 1.0 / rd; var S = vec3f(0.0); var tr = 1.0; let amb = shIrr(vec3f(0.0, 1.0, 0.0)); let stp = select(3.0, 2.2, first); t += next() * stp; let k = V.foamK * V.h * 0.5; let L = V.sun.xyz; let mu = dot(rd, L); let ph = 0.62 + 0.9 * pow(max(mu, 0.0), 5.0); let sg = V.absorb.rgb + V.scat.rgb;
   let sun = light[0].rgb; let sunC = mix(sun, vec3f(dot(sun, vec3f(0.2126, 0.7152, 0.0722))), 0.55); let haze = amb / PI * 0.45 + sun * L.y * 0.05; let beam = sun * (0.0406 / pow(1.49 - 1.4 * mu, 1.5) + 0.07);
   var lit = vec3f(0.0); var known = false; // the light on the foam, worked out at every second step
+  let kd = select(12u, 16u, first); // the direct view sees the haze only where there are very many drops
   for (var i = 0; i < 90 && t < te; i++) {
-    let q = o + rd * t; let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let d = i32((bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))] >> 16u) & 255u);
-    if (d > 1) { let m = max((vec3f(bc - (d - 2)) * 8.0 - q) * inv, (vec3f(bc + d - 1) * 8.0 - q) * inv); t += max(min(m.x, min(m.y, m.z)), 0.0) + 0.05; known = false; continue; }
-    if (!inside) { // drops are sprites in the direct view, over a thin haze. Behind other water they are a cloud
+    let q = o + rd * t; let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let bw = bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))]; let df = i32((bw >> 8u) & 15u); let dm = select(i32((bw >> kd) & 15u), 15, inside); let d = min(df, dm);
+    if (d > 0) { let m = max((vec3f(bc - (d - 1)) * 8.0 - q) * inv, (vec3f(bc + d) * 8.0 - q) * inv); t += max(min(m.x, min(m.y, m.z)), 0.0) + next() * stp; known = false; continue; }
+    if (dm == 0) { // drops are sprites in the direct view, over a thin haze. Behind other water they are a cloud
       let m = mistAt(q) * select(0.35, 0.07 * smoothstep(0.0, 14.0, FN.y - q.y), first);
       if (m > 6e-4) { let a = 1.0 - exp(-m * stp); S += tr * a * (haze + beam * exp(-mistAt(q + L * 12.0) * 27.0)); tr *= 1.0 - a; }
     }
-    var r = foamAt(q);
+    if (df > 0) { t += stp; continue; } var r = foamAt(q);
     if (r > 0.02) {
       let nn = nz(q.xz * 0.013 + q.y * 0.0071, 1.0).rg; r = max(r - 0.55 * (nn.g + nn.r * 0.6 - 0.42) * smoothstep(3.0, 0.2, r), 0.0); if (inside) { r *= mix(0.25 + 1.5 * smoothstep(0.3, 0.75, nn.g), 1.0, smoothstep(0.3, 1.5, r)); } // in wisps, not in one veil
       if (r < 0.01) { t += stp; continue; } let a = 1.0 - exp(-r * k * stp); known = !known;
@@ -112,7 +113,7 @@ fn meets(p: vec3f, r: vec3f) -> bool {
   for (var b = 0; b < 8; b++) {
     if (b == 7 || max(T.x, max(T.y, T.z)) < 0.01) { if (mir != 1) { break; } mir = 2; T = mT; ro = mo; rd = md; inside = false; }
     var h = hitOpaque(ro, rd, select(1e4, 50.0, inside)); var bar = h; if (b == 0 && !inside) { bar = hitRim(ro, rd, h.t, 1.1 * length(V.up.xyz) * V.res.w); if (bar.id != NONE && rimA > 0.98) { h = bar; bar.id = NONE; } } else { bar.id = NONE; }
-    let w = hitWater(ro, rd, h.t, inside, select(select(110, 220, b == 0), 20, mir == 2)); let seg = select(h.t, w.t, w.kind != 0); let p = ro + rd * seg; let fw = (dist + seg) * V.pix;
+    bold = b > 0; let w = hitWater(ro, rd, h.t, inside, select(select(110, 220, b == 0), 20, mir == 2)); let seg = select(h.t, w.t, w.kind != 0); let p = ro + rd * seg; let fw = (dist + seg) * V.pix;
     if (bar.id != NONE && bar.t < seg) { C += T * rimA * edge(bar.n, ro + rd * bar.t, rd); T *= 1.0 - rimA; }
     if (V.glass > 0.0 && !inside && b < 3 && mir < 2) { let e = boxHit(ro, rd, vec3f(0.0), G); if (e.x < e.y) { for (var k = 0; k < 2; k++) { let t = select(e.y, e.x, k == 0); if (t < 1e-4 || t > seg + 1e-4) { continue; } let n = boxN(ro + rd * t, vec3f(0.0), G); if (abs(n.y) > 0.5) { continue; }
       let f = fresnel(abs(dot(rd, n)), 1.0 / 1.5); let F = 2.0 * f / (1.0 + f); C += T * F * sky(reflect(rd, n), 0.0); T *= (1.0 - F) * vec3f(0.975, 0.99, 0.985); } } }

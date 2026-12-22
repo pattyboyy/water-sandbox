@@ -89,11 +89,14 @@ const NARROW = 0.0; const SLACK = 1.25; const MISFIT = 0.0; const SMOOTH = 0.0;
   put(g.xy, vec4f(dec(o), 1.0));
 }
 //#kernel filter
-//#use V:u src:t prev:t out:w
+//#use V:u LM:u src:t cauFloorP:t cauGroundP:t cauLightP:t cauFloor:w cauGround:w cauLight:w
+// The three light maps come side by side in one picture (splat.wgsl); each is smoothed and blended with its last state. P: that last state.
+fn soft(g: vec2i, b: vec4f) -> vec4f { let o = vec2i(b.xy); let z = vec2i(b.zw) - 1; var s = vec4f(0.0);
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { s += textureLoad(src, o + clamp(g + vec2i(x, y), vec2i(0), z), 0) * f32((2 - abs(x)) * (2 - abs(y))); } } return s / 16.0; }
+fn blend(p: vec4f, s: vec4f) -> vec4f { return select(mix(p, s, V.cauBlend), s, any(p != p)); }
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let sz = vec2i(textureDimensions(src)); let c = vec2i(g.xy); if (any(c >= sz)) { return; } var s = vec4f(0.0);
-  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { s += textureLoad(src, clamp(c + vec2i(x, y), vec2i(0), sz - 1), 0) * f32((2 - abs(x)) * (2 - abs(y))); } }
-  s /= 16.0; let p = textureLoad(prev, c, 0); textureStore(out, c, select(mix(p, s, V.cauBlend), s, any(p != p)));
+  let c = vec2i(g.xy); let low = c.y >= i32(LM.box[1].y); let k = select(0, select(1, 2, c.x >= i32(LM.box[2].x)), low); let b = LM.box[k]; let q = c - vec2i(b.xy); if (any(q < vec2i(0)) || any(q >= vec2i(b.zw)) || (k == 1 && V.black > 0.5)) { return; } let s = soft(q, b);
+  if (k == 0) { textureStore(cauFloor, q, blend(textureLoad(cauFloorP, q, 0), s)); } else if (k == 1) { textureStore(cauGround, q, blend(textureLoad(cauGroundP, q, 0), s)); } else { textureStore(cauLight, q, blend(textureLoad(cauLightP, q, 0), s)); }
 }
 //#kernel down
 //#use src:t smp:s out:w

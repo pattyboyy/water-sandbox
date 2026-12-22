@@ -217,15 +217,17 @@ fn foamMarch(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, first: bool, T: ptr<
   let b = boxHit(ro, rd, vec3f(0.0), V.L.xyz); let sc = 2.0 / V.h; var t = max(b.x, 0.0) * sc; let te = min(b.y, tmax) * sc; if (t >= te) { return vec3f(0.0); }
   let o = ro * sc; let inv = 1.0 / rd; var S = vec3f(0.0); var tr = 1.0; let amb = shIrr(vec3f(0.0, 1.0, 0.0)) * 0.72; let stp = select(2.6, 0.9, first); t += rnd() * stp; let k = V.foamK * V.h * 0.5 * select(1.0, 0.95, inside); let L = V.sun.xyz; let sunC = mix(light[0].rgb, vec3f(dot(light[0].rgb, vec3f(0.2126, 0.7152, 0.0722))), 0.55);
   let mu = dot(rd, L); let ph = 0.62 + 0.9 * pow(max(mu, 0.0), 5.0); let sg = V.absorb.rgb + V.scat.rgb; let t0 = max(b.x, 0.0) * sc;
+  let kd = select(12u, 16u, first); // the direct view sees the haze only where there are very many drops
   for (var i = 0; i < 190 && t < te; i++) {
-    let q = o + rd * t; let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let d = i32((bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))] >> 16u) & 255u);
-    if (d > 1) { let m = max((vec3f(bc - (d - 2)) * 8.0 - q) * inv, (vec3f(bc + d - 1) * 8.0 - q) * inv); t += max(min(m.x, min(m.y, m.z)), 0.0) + 0.05; continue; }
-    if (!inside) { // drops are sprites in the direct view, over a thin haze of the finest ones. Behind other water they are a cloud with as much cover as the sprites have
-      let m = mistAt(q) * select(0.10 + 0.65 * smoothstep(0.35, 0.8, nz(vec2f(q.x + q.z, q.y * 0.35) * 0.021, 0.0).g), 0.07 * smoothstep(0.0, 14.0, FN.y - q.y), first); if (m > 2e-4) {
+    let q = o + rd * t; let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let bw = bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))]; let df = i32((bw >> 8u) & 15u); let dm = select(i32((bw >> kd) & 15u), 15, inside); let d = min(df, dm);
+    if (d > 0) { let m = max((vec3f(bc - (d - 1)) * 8.0 - q) * inv, (vec3f(bc + d) * 8.0 - q) * inv); t += max(min(m.x, min(m.y, m.z)), 0.0) + rnd() * stp; continue; }
+    if (dm == 0) { // drops are sprites in the direct view, over a thin haze of the finest ones. Behind other water they are a cloud with as much cover as the sprites have
+      var m = mistAt(q); if (first) { m *= 0.07 * smoothstep(0.0, 14.0, FN.y - q.y); } else if (m > 2e-4) { m *= 0.10 + 0.65 * smoothstep(0.35, 0.8, nz(vec2f(q.x + q.z, q.y * 0.35) * 0.021, 0.0).g); }
+      if (m > 2e-4) {
         let ts = (mistAt(q + L * 4.0) * 6.0 + mistAt(q + L * 12.0) * 10.0 + mistAt(q + L * 28.0) * 18.0) * 0.8; let a = 1.0 - exp(-m * stp); let sun = light[0].rgb; let up = amb / 0.72;
         S += tr * a * (up / PI * 0.45 + sun * V.sun.y * 0.05 + sun * exp(-ts) * (0.0406 / pow(1.49 - 1.4 * mu, 1.5) + 0.07)); tr *= 1.0 - a; }
     }
-    var r = foamAt(q);
+    if (df > 0) { t += stp; continue; } var r = foamAt(q);
     if (r > 0.02) {
       let nn = nz(q.xz * 0.013 + q.y * 0.0071, 1.0); r = max(r - 0.55 * (nn.g + nn.r * 0.6 - 0.42) * smoothstep(3.0, 0.2, r), 0.0); if (inside) { let m2 = nz(q.xz * 0.031 - q.y * 0.017, 0.0); r *= mix(0.25 + 1.5 * smoothstep(0.3, 0.75, m2.g * 0.6 + nn.g * 0.4), 1.0, smoothstep(0.3, 1.5, r)); }
       let a = 1.0 - exp(-r * k * stp); let sd = (foamAt(q + L * 1.5) * 2.0 + foamAt(q + L * 4.5) * 4.0 + foamAt(q + L * 10.0) * 7.0) * k * 0.55;
@@ -297,7 +299,7 @@ fn radiance(ro0: vec3f, rd0: vec3f, first: ptr<function, f32>) -> vec3f {
   loop {
     turns = b; let looking = clear; var bead = Bead(-1.0, vec3f(0.0), vec3f(0.0), false); if (!inside && b < 3 && side == 0) { bead = hitBead(ro, rd, 1e4); } // the wet pane first: what lies behind it is traced along the bent path only
     var h = hitAll(ro, rd, select(select(1e4, 50.0, side == 2), bead.t, bead.t > 0.0), inside); if (!inside && b < 3 && side == 0) { let r = hitRim(ro, rd, h.t, 0.0); if (r.id != NONE) { h = r; } }
-    var w: WHit; if (side != 2) { w = hitWater(ro, rd, h.t, inside, select(select(130, 260, clear), 90, side == 1)); } if (w.kind == 1 && !inside && h.id == SOLID && V.metal < 0.5 && inPuddle(ro + rd * w.t, ro + rd * h.t)) { w.kind = 0; } var seg = select(h.t, w.t, w.kind != 0);
+    bold = !looking; var w: WHit; if (side != 2) { w = hitWater(ro, rd, h.t, inside, select(select(130, 260, clear), 90, side == 1)); } if (w.kind == 1 && !inside && h.id == SOLID && V.metal < 0.5 && inPuddle(ro + rd * w.t, ro + rd * h.t)) { w.kind = 0; } var seg = select(h.t, w.t, w.kind != 0);
     if (side == 2) { let e = max(boxHit(ro, rd, vec3f(0.0), V.L.xyz).y, 0.0); if (h.id == NONE || h.t > e + 0.002) { h.id = NONE; seg = e; } }
     var ts = -1.0; if (AT_SEA && !inside && side == 0) { ts = hitSea(ro, rd, seg, dist, select(24, 56, clear)); if (ts >= 0.0) { seg = ts; } }
     if (bead.t > seg + 1e-4) { bead.t = -1.0; } var p = ro + rd * seg; var fw = (dist + seg) * V.pix;

@@ -98,12 +98,17 @@ fn ph(q: vec3f) -> f32 { return textureSampleLevel(phiTex, smp, vec3f(q.x, selec
 //#kernel resolve
 //#use foamA:rw:u32 foamB:a foamHot:rw out:w
 // Only blocks with foam (bit 0, from splat) and those that had some a frame ago (bit 1), so that it goes away again. The sums are zero again afterwards.
-var<workgroup> some: atomic<u32>; var<workgroup> hot: u32;
+var<workgroup> near: atomic<u32>; var<workgroup> hot: u32;
+/// The blocks from which a look at the foam can reach this cell: its own and, at an edge, the one behind it. One bit for each of 3 x 3 x 3.
+fn reach(c: vec3i) -> u32 {
+  let e = c & vec3i(7); let m = vec3u(2u) | select(vec3u(0u), vec3u(1u), e == vec3i(0)) | select(vec3u(0u), vec3u(4u), e == vec3i(7));
+  return m.x * ((m.y & 1u) | ((m.y & 2u) << 2u) | ((m.y & 4u) << 4u)) * ((m.z & 1u) | ((m.z & 2u) << 8u) | ((m.z & 4u) << 16u));
+}
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: u32) {
   let w = vec3i(wid); let h = w.x + FN.x / 8 * (w.y + FN.y / 8 * w.z); if (l == 0u) { hot = foamHot[h]; } let f = workgroupUniformLoad(&hot); if (f == 0u) { return; }
-  let c = vec3i(g); if (all(c < FN)) { let j = u32(c.x + FN.x * (c.y + FN.y * c.z)); let v = foamA[j]; textureStore(out, g, vec4f(f32(v) / 256.0, 0.0, 0.0, 0.0)); if (v != 0u) { foamA[j] = 0u; } if (v > 3u) { atomicStore(&some, 1u); } }
-  workgroupBarrier(); if (l != 0u) { return; } foamHot[h] = select(0u, 2u, (f & 1u) != 0u);
-  if (atomicLoad(&some) > 0u) { let b = w / vec3i(1, 1, 2); let B = FN / 8; atomicOr(&foamB[u32(b.x + B.x * (b.y + B.y * b.z))], 1u); }
+  let c = vec3i(g); if (all(c < FN)) { let j = u32(c.x + FN.x * (c.y + FN.y * c.z)); let v = foamA[j]; textureStore(out, g, vec4f(f32(v) / 256.0, 0.0, 0.0, 0.0)); if (v != 0u) { foamA[j] = 0u; } if (v > 3u) { atomicOr(&near, reach(c)); } }
+  workgroupBarrier(); if (l == 0u) { foamHot[h] = select(0u, 2u, (f & 1u) != 0u); }
+  if (l < 27u && ((atomicLoad(&near) >> l) & 1u) != 0u) { let b = w / vec3i(1, 1, 2) + vec3i(vec3u(l % 3u, (l / 3u) % 3u, l / 9u)) - 1; let B = FN / 8; if (all(b >= vec3i(0)) && all(b < B)) { atomicOr(&foamB[u32(b.x + B.x * (b.y + B.y * b.z))], 1u); } }
 }
 
 //#kernel lace

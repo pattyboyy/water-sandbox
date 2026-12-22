@@ -57,6 +57,7 @@ fn anyN(q: vec3f, tank: bool) -> vec3f {
     n[k] += (anyPhi(a, tank) - anyPhi(b, tank)) / max(a[k] - b[k], 0.05); }
   return normalize(n);
 }
+var<private> bold = false; // hitWater: longer steps, for light and for whatever does not have to be sharp
 /// March to the next water interface, in the tank and around it. Brick distances skip empty air and solid water.
 fn hitWater(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, maxit: i32) -> WHit {
   let L = vec3f(V.L.x, outBox[1].w, V.L.z); let b = boxHit(ro, rd, vec3f(0.0), L); let none = WHit(tmax, vec3f(0.0), 0); let tk = b.x < b.y && b.y > 0.0; var lo = 1e9; var hi = -1e9; if (tk) { lo = max(b.x, 0.0); hi = b.y; }
@@ -64,7 +65,7 @@ fn hitWater(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, maxit: i32) -> WHit {
   // A ray that starts in the water must always find a way out, or it would gather light over an endless path.
   if (lo >= hi || lo > tmax) { if (inside && tmax > 1e-4) { return WHit(1e-4, rd, 2); } return none; }
   let sc = 2.0 / V.h; let o = ro * sc; let te = min(hi, tmax) * sc; var t = lo * sc; let bx = select(1e9, b.x * sc, tk); let by = select(-1e9, b.y * sc, tk); var tank = tk && b.x <= 0.0;
-  let s = select(1.0, -1.0, inside); let inv = 1.0 / rd; var prev = t; var hit = false; let sh = select(0u, 8u, inside); if (tank) { t += 0.01; }
+  let s = select(1.0, -1.0, inside); let inv = 1.0 / rd; var prev = t; var hit = false; let sh = select(0u, 4u, inside); if (tank) { t += 0.01; }
   for (var i = 0; i < maxit; i++) {
     if (t >= te) { break; } let now = t >= bx && t < by;
     if (now != tank) { // through the glass, or through the open top: a flat interface if there is water on one side only
@@ -74,7 +75,7 @@ fn hitWater(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, maxit: i32) -> WHit {
     }
     let q = o + rd * t; var p = 0.0; let stop = select(select(1e9, bx, t < bx), by, now) + 0.002;
     if (now) {
-      let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let d = i32((bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))] >> sh) & 255u);
+      let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let d = i32((bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))] >> sh) & 15u);
       if (d > 0) { // leave the cube of (d-1) neighbouring pure bricks
         let m = max((vec3f(bc - (d - 1)) * 8.0 - q) * inv, (vec3f(bc + d) * 8.0 - q) * inv); prev = t; t = min(t + max(min(m.x, min(m.y, m.z)), 0.0) + 0.02, stop); continue;
       }
@@ -84,7 +85,7 @@ fn hitWater(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, maxit: i32) -> WHit {
       p = outPhi(q) * s;
     }
     if (p < 0.0) { hit = true; break; }
-    prev = t; t = min(t + clamp(p * 0.62, 0.3, 1.6), stop);
+    prev = t; t = min(t + select(clamp(p * 0.62, 0.3, 1.6), clamp(p * 0.9, 0.6, 2.5), bold), stop);
   }
   if (hit) {
     var a = prev; var c = t; for (var i = 0; i < 6; i++) { let m = 0.5 * (a + c); if (anyPhi(o + rd * m, tank) * s < 0.0) { c = m; } else { a = m; } }
@@ -107,9 +108,9 @@ fn foamDepth(ro: vec3f, rd: vec3f, tmax: f32, stp: f32) -> f32 {
   let b = boxHit(ro, rd, vec3f(0.0), V.L.xyz); var t = max(b.x, 0.0) * 2.0 / V.h; let te = min(b.y, tmax) * 2.0 / V.h; if (t >= te) { return 0.0; }
   let o = ro * 2.0 / V.h; var ms = 0.0; let inv = 1.0 / rd; var s = 0.0;
   for (var i = 0; i < 90 && t < te; i++) {
-    let q = o + rd * t; let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let d = i32((bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))] >> 16u) & 255u);
-    if (d > 1) { let m = max((vec3f(bc - (d - 2)) * 8.0 - q) * inv, (vec3f(bc + d - 1) * 8.0 - q) * inv); t += max(min(m.x, min(m.y, m.z)), 0.0) + 0.05; continue; }
-    s += foamAt(q) * stp; ms += mistAt(q) * stp; t += stp;
+    let q = o + rd * t; let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let bw = bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))]; let df = i32((bw >> 8u) & 15u); let dm = i32((bw >> 12u) & 15u); let d = min(df, dm);
+    if (d > 0) { let m = max((vec3f(bc - (d - 1)) * 8.0 - q) * inv, (vec3f(bc + d) * 8.0 - q) * inv); t += max(min(m.x, min(m.y, m.z)), 0.0) + 0.5 * stp; continue; }
+    if (df == 0) { s += foamAt(q) * stp; } if (dm == 0) { ms += mistAt(q) * stp; } t += stp;
   } return s * V.foamK * V.h * 0.5 * 0.45 + ms * 0.8;
 }
 

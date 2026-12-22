@@ -185,13 +185,15 @@ fn one(c: vec3i) {
   let j = atomicAdd(&DA[1], 1u); if (j < u32(MAXW)) { dropIdx[j] = i | (u32(a * 255.0) << 24u); }
 }
 //#kernel mist
-//#use mistA:r:u32 foamB:rw DA:rw out:w
-// Droplets per coarse cell, for sunlight, reflections and refractions. Marks the bricks that rays must not skip.
+//#use mistA:r:u32 foamB:a DA:rw out:w
+// Droplets per coarse cell, for sunlight, reflections and refractions. Marks the blocks that rays must not skip: every one from which a look can reach this value, half a cell beyond its edge.
+// foamB, bit 0: foam (whitewater.resolve). Bit 1: drops. Bit 2: so many that they show as haze in the direct view.
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (all(g == vec3u(0u))) { DA[0] = 3u * SHOWN; DA[1] = min(DA[1], u32(MAXW)); DA[2] = 0u; DA[3] = 0u; } // for drawing them
   let H = vec3u(N) / 2u; if (any(g >= H)) { return; } var v = 0u;
   for (var k = 0; k < 27; k++) { let o = vec3i(k % 3, (k / 3) % 3, k / 9) - 1; let n = clamp(vec3i(g) + o, vec3i(0), vec3i(H) - 1); v += mistA[u32(n.x + N.x / 2 * (n.y + N.y / 2 * n.z))] * u32((2 - abs(o.x)) * (2 - abs(o.y)) * (2 - abs(o.z))); }
-  v /= 64u; textureStore(out, g, vec4f(f32(v) / 256.0, 0.0, 0.0, 0.0)); if (v > 6u) { foamB[bidx(vec3i(g) / 2)] = 1u; }
+  v /= 64u; textureStore(out, g, vec4f(f32(v) / 256.0, 0.0, 0.0, 0.0)); if (v <= 6u) { return; } let f = select(2u, 6u, v > 119u); let to = select(vec3i(-1), vec3i(1), (g & vec3u(1u)) == vec3u(1u));
+  for (var k = 0; k < 8; k++) { let n = vec3i(g) / 2 + vec3i(k & 1, (k >> 1u) & 1, k >> 2u) * to; if (any(n < vec3i(0)) || any(n >= BN)) { continue; } let j = bidx(n); if ((atomicLoad(&foamB[j]) & f) != f) { atomicOr(&foamB[j], f); } }
 }
 //#kernel smooth2
 //#use blkKind:r src:t out:w
@@ -213,21 +215,21 @@ fn even(c: vec3i, lo3: vec3i, hi3: vec3i) -> f32 {
 //#kernel bricks
 //#use src:t foamB:r blkKind:r bricksA:rw
 @compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let b = vec3i(g); if (any(b >= BN)) { return; } var lo = 9.0; var hi = -9.0;
-  let kd = blkKind[bidx(b)]; if (kd > 1u) { bricksA[bidx(b)] = select(15u, 15u << 8u, kd == 3u) | (select(15u, 0u, foamB[bidx(b)] != 0u) << 16u); return; }
+  let b = vec3i(g); if (any(b >= BN)) { return; } var lo = 9.0; var hi = -9.0; let f = foamB[bidx(b)]; let white = select(vec3u(15u), vec3u(0u), (vec3u(f) & vec3u(1u, 2u, 4u)) != vec3u(0u)); let rest = (white.x << 8u) | (white.y << 12u) | (white.z << 16u);
+  let kd = blkKind[bidx(b)]; if (kd > 1u) { bricksA[bidx(b)] = select(15u, 15u << 4u, kd == 3u) | rest; return; }
   for (var z = -1; z <= 8; z++) { for (var y = -1; y <= 8; y++) { for (var x = -1; x <= 8; x++) {
     let p = textureLoad(src, clamp(b * 8 + vec3i(x, y, z), vec3i(0), FN - 1), 0).x; lo = min(lo, p); hi = max(hi, p);
   } } }
-  bricksA[bidx(b)] = select(0u, 15u, lo > 0.02) | (select(0u, 15u, hi < -0.02) << 8u) | (select(15u, 0u, foamB[bidx(b)] != 0u) << 16u);
+  bricksA[bidx(b)] = select(0u, 15u, lo > 0.02) | (select(0u, 15u, hi < -0.02) << 4u) | rest;
 }
 //#kernel brickDist
 //#use axis:u src:r:u32 dst:rw:u32
-// Separable Chebyshev distance to the nearest brick that is not pure air / not pure water.
+// Separable Chebyshev distance to the nearest brick that is not pure air / not pure water / holds foam / holds drops / holds very many. Four bits each.
 @compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let b = vec3i(g); if (any(b >= BN)) { return; } var a = 15; var w = 15; var f = 15;
+  let b = vec3i(g); if (any(b >= BN)) { return; } var m = array<i32, 5>(15, 15, 15, 15, 15);
   for (var k = -15; k <= 15; k++) {
     let n = b + axis.d.xyz * k; if (any(n < vec3i(0)) || any(n >= BN)) { continue; } let v = src[bidx(n)];
-    a = min(a, max(abs(k), i32(v & 255u))); w = min(w, max(abs(k), i32((v >> 8u) & 255u))); f = min(f, max(abs(k), i32((v >> 16u) & 255u)));
+    for (var j = 0u; j < 5u; j++) { m[j] = min(m[j], max(abs(k), i32((v >> (4u * j)) & 15u))); }
   }
-  dst[bidx(b)] = u32(a) | (u32(w) << 8u) | (u32(f) << 16u);
+  dst[bidx(b)] = u32(m[0] | (m[1] << 4u) | (m[2] << 8u) | (m[3] << 12u) | (m[4] << 16u));
 }

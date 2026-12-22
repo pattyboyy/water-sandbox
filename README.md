@@ -53,7 +53,7 @@ Then open http://localhost:8123 in a recent Chrome or Edge. Add `?q=low|medium|h
 
 **Rendering** (`shaders/scene.wgsl`, `render.wgsl`, `caustics.wgsl`, `sky.wgsl`, driven by `src/renderer.js`)
 - The liquid surface is a distance field rebuilt every frame and ray traced with multi-bounce refraction, total internal reflection and absorption.
-- Caustics and shadows come from about 590,000 sun rays traced through the water each frame.
+- Caustics and shadows come from about 450,000 sun rays traced through the water each frame.
 - By default the tank stands in plain black, lit by a soft light that only the water, glass and objects see (`studio` in `sky.wgsl`). Other surroundings are in the panel.
 - The bedroom at dusk: 367 simple shapes (`src/room.js`), ray traced exactly, also in reflections and through the water (`roomcore.wgsl`). Its light, with all bounces, is path traced into a light map: a rough version at load, refined over the first few seconds (`room.wgsl`, `roomlm.wgsl`). A lamp above the tank makes the caustics; the Sun sliders move it. Spilled water wets the floorboards.
 - Other surroundings: a rainforest clearing, generated and painted into parallax layers (`forest.wgsl`, `wood.wgsl`, `src/forest.js`); a terrace; or an open sea with wind waves from a JONSWAP spectrum by FFT, with sun glitter and whitecaps (`ocean.wgsl`, `sea.wgsl`).
@@ -67,6 +67,7 @@ Then open http://localhost:8123 in a recent Chrome or Edge. Add `?q=low|medium|h
 | `node tools/physics.mjs low 120 40 dam` | Volume, energy and solver convergence (`dam`, `calm`, `float`) |
 | `node tools/interact.mjs` | Every tool, with real mouse and keyboard events |
 | `node tools/retry.mjs` | The page starts again by itself when the graphics device is missing or lost |
+| `node tools/update.mjs` | Right after an update the page replaces the old scripts the browser still has |
 | `node tools/sheet.mjs shots/all.png medium "pool:150,falls:200"` | Renders scenes to a contact sheet |
 | `node tools/spikes.mjs high dam:60 200` | Runaway droplets and energy gain |
 | `node tools/still.mjs shots/s dam:46 high '{"old":"app.fluid.cfg.sheets=false","new":"app.fluid.cfg.sheets=true"}'` | One frozen state rendered with several settings |
