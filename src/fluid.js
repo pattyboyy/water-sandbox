@@ -1,0 +1,353 @@
+// Fluid solver driver: owns simulation resources and encodes each physics step.
+//
+// One frame = sort -> N x [ P2G -> classify -> multigrid-PCG pressure solve -> project -> bodies -> G2P ]
+//             -> implicit density projection -> surface reconstruction.
+
+export const QUALITY = {
+  low:    { dims: [128, 64, 64],   maxP: 1.7e6, maxW: 2.6e5 },
+  medium: { dims: [160, 80, 80],   maxP: 3.2e6, maxW: 5.2e5 },
+  high:   { dims: [192, 96, 96],   maxP: 5.6e6, maxW: 1.0e6 },
+  ultra:  { dims: [256, 128, 128], maxP: 13.3e6, maxW: 1.6e6 },
+};
+export const MAX_BODIES = 24, MAX_PRIMS = 64, SHAPES = { sphere: 0, box: 1, cylinder: 2, torus: 3, duck: 4 };
+const PRIM = { sphere: 0, box: 1, cylinder: 2, torus: 3, ellipsoid: 4, plane: 5, tube: 6 };
+
+export class Fluid {
+  constructor(gpu, { dims, maxP, maxW }) {
+    this.gpu = gpu; this.dims = dims; this.maxP = Math.round(maxP); this.maxW = Math.round(maxW);
+    const [NX, NY, NZ] = dims; this.cells = NX * NY * NZ;
+    this.maxG = NX > 150 ? 65536 : 32768; /* drops on the glass */ this.maxD = this.maxG / 2; /* drops on floating objects and stone */ this.maxO = NX > 200 ? 1048576 : 524288; /* water in flight: Colliding dams throws 0.3 million parcels on High, over 0.6 on Ultra; what does not fit bounces off the open top */ gpu.defs = { NX, NY, NZ, MAXP: this.maxP, MAXW: this.maxW, MAXO: this.maxO, WX: 1024, WY: 768, MAXG: this.maxG, MAXD: this.maxD, DROPX: 1536, DROPY: 128 };
+    // bricks for the surface of water outside the tank: 1.28 m to each side, down to the floor and up to the ceiling
+    { const k = 4 * 5.12 / NX, QF = Math.ceil(1.28 / k), QG = Math.ceil(0.32 / k - 0.01); this.maxQ = NX > 200 ? 16128 : NX > 180 ? 12288 : 6144; /* at most 16383: outer.atlas needs four groups each */ this.maxE = 262144; Object.assign(gpu.defs, { QF, QG, QX: NX / 4 + 2 * QF, QY: NY / 2 + QG, QZ: NZ / 4 + 2 * QF, MAXQ: this.maxQ, MAXE: this.maxE }); this.nQ = (NX / 4 + 2 * QF) * (NY / 2 + QG) * (NZ / 4 + 2 * QF); }
+    this.cfg = { substeps: 0, pcg: 4, pcgRho: 2, moreRho: 4, more: 2, tolRho: 3e-5, tol: 1e-5, flip: 0.97, affDamp: 0.0, vmax: 30, densK: 1.0,
+      dropR: 0.72, surfR: 1.06, smooth: 2, density: true, ghost: true, sheets: true, open: true, rim: 2, lip: 0.78, beads: 4200 /* drops per m2 that a receding film leaves on glass */, foam: true, foamE: [0.6, 7, 14, 75], foamRate: [8, 24, 1, 100], foamLife: 2.6, foamLay: 6.5e-4, fallAir: 32, cohere: [3000, 30, 0.6, 0], boil: 0.11, pop: 2.2, holes: 0.62, shred: 0.45, stir: 1.5e-4, shut: 0.02, fine: 1.6, beat: 0.07, gath: [0.5, 0.1], sunk: 3.5, milk: 0.3, lump: 0.011 };
+    this.h = 0.025; this.time = 0; this.frame = 0; this.bodyCount = 0; this.count = 0;
+    this.tool = null; this.blast = null; this.emitQueue = [];
+    const B = GPUBufferUsage.INDIRECT;
+    this.P = gpu.uniform('P', {
+      gravity: 'vec4f', tool: 'vec4f', toolDir: 'vec4f', toolVel: 'vec4f', blast: 'vec4f', vortex: 'vec4f',
+      wave: 'vec4f', sink: 'vec4f', sinkExt: 'vec4f', grab: 'vec4f', foamE: 'vec4f', foamRate: 'vec4f', cohere: 'vec4f',
+      dt: 'f32', h: 'f32', time: 'f32', flip: 'f32', affDamp: 'f32', vmax: 'f32', densK: 'f32', blastV: 'f32',
+      dropR: 'f32', surfR: 'f32', w0: 'f32', foamLife: 'f32', foamLay: 'f32', fallAir: 'f32', frameDt: 'f32', nBodies: 'u32', nPrims: 'u32', hasSolid: 'u32', frame: 'u32', ghost: 'u32', sheets: 'u32', open: 'u32', gy: 'f32', rim: 'f32', lip: 'f32', ground: 'f32', beads: 'f32' });
+    this.E = gpu.uniform('E', { pos: 'vec4f', vel: 'vec4f', ext: 'vec4f', count: 'u32', seed: 'u32', shape: 'u32', first: 'u32', rate: 'f32', acc: 'f32', sway: 'f32' });
+    this.F = gpu.uniform('F', { a: 'array<vec4f,12>', b: 'array<vec4f,12>', v: 'array<vec4f,12>', n: 'f32' });
+    this.hard = 0; this.watching = false;
+    this.gates = [0, 1, 2, 3].map(() => gpu.uniform('gate', { d: 'vec4f' }));
+    this.axes = ['X', 'Y', 'Z'].map((n, i) => { const u = gpu.uniform('axis', { d: 'vec4i' }); u.set({ d: [+(i == 0), +(i == 1), +(i == 2), 0] }).upload(); return u; });
+    this.lagU = [0, 1, 2, 3].map(() => gpu.uniform('lag', { k: 'f32' }));
+    const C = this.cells, M = this.maxP, S1 = Math.ceil(C / 256), S2 = Math.ceil(S1 / 256);
+    for (const [n, t, c, u] of [
+      ['pos', 'vec4f', M], ['vel', 'vec4f', M], ['aff', 'vec4u', M], ['pos2', 'vec4f', M], ['vel2', 'vec4f', M], ['aff2', 'vec4u', M],
+      ['slot', 'u32', M], ['cellCount', 'u32', C], ['srcA', 'u32', C], ['cellStart', 'u32', C], ['sum1', 'u32', S1], ['sum2', 'u32', S2], ['off1', 'u32', S1], ['off2', 'u32', Math.max(S2, 4)],
+      ['zero', 'u32', 4], ['sumTop', 'u32', 4],
+      ['CT', 'u32', 4], ['args', 'u32', 4, B], ['gridA', 'i32', C * 8], ['gridU', 'vec4f', C], ['gridU0', 'vec4f', C], ['gridU2', 'vec4f', C],
+      ['gridS', 'vec4f', C], ['flags', 'u32', C], ['solidF', 'u32', C], ['restRho', 'f32', C], ['idiag', 'f32', C], ['gfm', 'u32', C],
+      ['prs', 'f32', C], ['psi', 'f32', C], ['pr', 'f32', C], ['pz', 'f32', C], ['pp', 'f32', C], ['pAp', 'f32', C],
+      ['S', 'f32', 8], ['gateArgs', 'u32', 36, B], ['stat', 'u32', 8], ['bodies', 'Body', MAX_BODIES], ['bodies0', 'Body', MAX_BODIES], ['bodyAcc', 'i32', MAX_BODIES * 8],
+      ['binA', 'u32', C * 16], ['surfArgs', 'u32', 4, B], ['wpos', 'vec4f', this.maxW], ['wvel', 'vec4f', this.maxW], ['WH', 'u32', 32, B], ['sprayIdx', 'u32', this.maxW], ['foamIdx', 'u32', this.maxW], ['dropIdx', 'u32', this.maxW], ['DA', 'u32', 4, B], ['mistA', 'u32', C / 8], ['outP', 'vec4f', this.maxO], ['outV', 'vec4f', this.maxO], ['outP2', 'vec4f', this.maxO], ['outV2', 'vec4f', this.maxO], ['OH', 'u32', 24, B], ['outA', 'f32', this.maxO], ['edgeP', 'vec4f', this.maxE], ['QA', 'u32', 16, B], ['QB', 'u32', 8], ['QC', 'u32', this.nQ], ['outIdx', 'u32', this.nQ], ['outTmp', 'u32', this.nQ], ['outArgs', 'u32', 8, B], ['outList', 'u32', this.maxQ], ['outBox', 'vec4f', 2], ['binQ', 'u32', this.maxQ * 1024], ['fldQ', 'vec2u', this.maxQ * 512], ['fldQ2', 'vec2u', this.maxQ * 512], ['phiQ', 'f32', this.maxQ * 512], ['phiQ2', 'f32', this.maxQ * 512], ['wetA', 'u32', 1024 * 768], ['cloudA', 'u32', 393216], ['cloudV', 'i32', 393216 * 4], ['damp', 'u32', C + 48 * 48 * 24], ['foamA', 'u32', C * 8], ['foamB', 'u32', C / 64],
+      ['gDrop', 'vec4f', this.maxG + 2 * this.maxD + 48], ['gGain', 'u32', this.maxG + this.maxD], ['gBin', 'u32', 1536 * 128 * 8 + 32768 * 16 + 65536 * 65 + 2 * 3840 * 256 + this.maxG], ['gFilm', 'f32', 8 * (NX + NZ) * NY], ['GN', 'u32', 4], ['bricksA', 'u32', C / 64], ['bricksB', 'u32', C / 64], ['prims', 'vec4f', MAX_PRIMS * 4], ['pud', 'u32', 16 * NX * NZ * 10],
+    ]) gpu.buffer(n, t, c, u);
+    // multigrid hierarchy
+    this.levels = []; let n = [...dims], off = 0;
+    for (;;) { this.levels.push({ n, off }); off += Math.ceil(n[0] / 8) * Math.ceil(n[1] / 8) * Math.ceil(n[2] / 4);
+      if (n[0] * n[1] * n[2] <= 512) break; n = n.map(v => v / 2); }
+    gpu.buffer('tiles', 'u32', off); gpu.buffer('psum', 'f32', this.levels[1].off);
+    gpu.buffer('bandTiles', 'u32', this.levels[1].off); gpu.buffer('tileFlag', 'u32', this.levels[1].off); gpu.buffer('tileArgs', 'u32', 32, B);
+    this.levels.forEach((l, i) => {
+      const nx = this.levels[i + 1] ?? l; l.count = l.n[0] * l.n[1] * l.n[2];
+      l.U = gpu.uniform('L', { n: 'vec4i', c: 'vec4i', lv: 'vec4i' }); l.U.set({ n: [...l.n, l.off], c: [...nx.n, nx.off], lv: [i, 0, 0, 0] }).upload();
+      if (i) { l.x = gpu.buffer('lx' + i, 'f32', l.count); l.b = gpu.buffer('lb' + i, 'f32', l.count); l.co = gpu.buffer('lc' + i, 'vec4f', l.count); }
+    });
+    const F = this.fdims = dims.map(v => v * 2);
+    gpu.texture('solidTex', 'r16float', F); gpu.texture('sA', 'rgba16float', F); gpu.texture('sB', 'rgba16float', F); gpu.res.cohT = gpu.res.sB; /* where the last frame's water lay: fluid.g2p */
+    gpu.texture('phiTex', 'r16float', F); gpu.texture('phiTmp', 'r16float', F); gpu.texture('phiO', 'r16float', [160, 160, this.maxQ / 256 * 10]); gpu.texture('foamTex', 'r16float', F); gpu.texture('wetTex', 'rgba16float', [1024, 768]); gpu.texture('wetTmp', 'rgba16float', [1024, 768]); gpu.texture('dampTex', 'rgba8unorm', dims); gpu.texture('pudTex', 'rgba16float', [4 * dims[0], 4 * dims[2]]); gpu.texture('paneTex', 'rg16float', [4 * (dims[0] + dims[2]), dims[1]]); gpu.texture('bodyDamp', 'rgba8unorm', [48 * 24, 48]); gpu.texture('cloudTex', 'rg16float', [96, 64, 64]); gpu.texture('mistTex', 'r16float', F.map(v => v / 4));
+    const RT = GPUTextureUsage; gpu.texture('foamMap', 'rgba16float', [3072, Math.round(3072 * dims[2] / dims[0])], { usage: RT.STORAGE_BINDING | RT.TEXTURE_BINDING, mips: 5 });
+    { const s = [1024, Math.round(1024 * dims[2] / dims[0])], q = [2048, Math.round(2048 * dims[2] / dims[0])]; gpu.texture('foamSp', 'rgba16float', q, { usage: RT.RENDER_ATTACHMENT | RT.TEXTURE_BINDING }); gpu.texture('flowA', 'rgba16float', s); gpu.texture('flowB', 'rgba16float', s); gpu.texture('laceTex', 'rgba16float', [1024, 1024], { mips: 9 }); gpu.texture('boilTex', 'rgba16float', [512, 512]); gpu.texture('topTex', 'rgba16float', [dims[0], dims[2]]); gpu.texture('foamQA', 'rgba16float', q); gpu.texture('foamQB', 'rgba16float', q); }
+    gpu.sampler('smpL', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 8 }); this.Fl = gpu.uniform('Fl', { fresh: 'f32', boil: 'f32', pop: 'f32', holes: 'f32', shred: 'f32', stir: 'f32', shut: 'f32', fine: 'f32', beat: 'f32', gath: 'vec2f', sunk: 'f32', milk: 'f32', lump: 'f32' });
+    gpu.sampler('smp', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
+    // element types for buffers that shaders reinterpret
+    gpu.structs.Body = ''; gpu.structs.Prim = '';
+  }
+
+  async compile() {
+    if (!this.gpu.res.noiseTex) { this.gpu.texture('noiseTex', 'rgba16float', [4, 4]); this.gpu.sampler('smpR', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' }); } // tests run without the renderer: stone without relief
+    // Everything at once: the first start has to compile all of it, and taking turns doubled the wait.
+    // `out`/`src` need a representative texture when layouts are declared.
+    const g = this.gpu, R = g.res, add = { srcFactor: 'one', dstFactor: 'one', operation: 'add' };
+    await Promise.all([g.load('fluid.wgsl'), g.load('fluid.wgsl', { variant: 'DENS', only: ['project'] }), g.load('fluid.wgsl', { variant: 'GHOST', only: ['classify', 'setup', 'project'] }), g.load('fluid.wgsl', { variant: 'FIRST', only: ['extrapolate'] }), g.load('mg.wgsl'),
+      g.load('mg.wgsl', { variant: 'LEVEL0' }), g.load('mg.wgsl', { variant: 'ALPHA', only: ['reduce'] }), g.load('mg.wgsl', { variant: 'BETA', only: ['reduce'] }),
+      g.load('bodies.wgsl'), g.load('cling.wgsl'), g.load('glass.wgsl', { alias: { paneOut: 'paneTex' } }), g.load('solids.wgsl', { alias: { out: 'solidTex' } }),
+      g.load('surface.wgsl', { only: ['args', 'bin', 'gather', 'blur', 'brickDist'], alias: { out: 'sA', src: 'sB' } }),
+      g.load('surface.wgsl', { only: ['phiClear', 'phi', 'smooth', 'bricks', 'drops', 'dropsEnd', 'mist'], alias: { out: 'phiTex', src: 'sA', phiT: 'phiTex', phiQi: 'phiQ' } }),
+      g.load('outlist.wgsl', { alias: { src: 'outTmp', dst: 'outIdx' } }), g.load('outer.wgsl', { alias: { out: 'phiO', fldI: 'fldQ', fldO: 'fldQ2', phiQi: 'phiQ', phiQo: 'phiQ2' } }),
+      g.load('whitewater.wgsl', { alias: { out: 'foamTex' } }).then(() => g.renderPipeline('whitewater.lace', { targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] })),
+      g.load('damp.wgsl', { only: ['solid'], alias: { out: 'dampTex' } }), g.load('damp.wgsl', { only: ['bodies'], alias: { out: 'bodyDamp' } }), g.load('puddle.wgsl', { alias: { out: 'pudTex' } }), g.load('foam.wgsl', { alias: { laceIn: 'laceTex', foamIn: 'foamMap' } })]);
+    { const e = g.device.createCommandEncoder(), t = R.laceTex; g.compute(e, 'init', p => { p.run('foam.lace', 128, 128, 1, { laceTex: g.mipView(t, 0) }); p.run('foam.boil', 64, 64); for (let m = 1; m < t.mips; m++) p.run('foam.mip', Math.ceil((1024 >> m) / 8), Math.ceil((1024 >> m) / 8), 1, { laceIn: g.mipView(t, m - 1), laceTex: g.mipView(t, m) }); }); g.device.queue.submit([e.finish()]); }
+  }
+
+  // ---- scene -------------------------------------------------------------------------------
+  /** Load a data-only scene: solids, liquid volumes, bodies, emitters and forces. */
+  loadScene(sc) {
+    const g = this.gpu, R = g.res, q = g.device.queue, [NX, NY, NZ] = this.dims;
+    this.scene = sc; this.h = sc.size[0] / NX; this.cfg.rim = sc.rim ?? 2; this.size = this.dims.map(v => v * this.h); this.time = 0; this.emitQueue = []; this.emitAcc = {};
+    this.prims = sc.solids ?? []; this.writePrims();
+    this.bodyCount = 0; this.bodyData = new Float32Array(MAX_BODIES * 32); for (const b of sc.bodies ?? []) this.addBody(b, false);
+    this.pushBodies();
+    const fl = sc.fluid ?? []; const a = new Float32Array(48), b = new Float32Array(48), v = new Float32Array(48);
+    fl.forEach((f, i) => { if (f.sphere) { a.set(f.sphere, i * 4); b[i * 4 + 3] = f.r; } else { a.set(f.min, i * 4); b.set(f.max, i * 4); b[i * 4 + 3] = -1; } v.set(f.vel ?? [0, 0, 0], i * 4); });
+    this.F.set({ a, b, v, n: fl.length }).upload();
+    this.setParams(1 / 60, 1); const enc = g.device.createCommandEncoder();
+    for (const n of ['CT', 'args', 'prs', 'psi', 'gridS', 'bodyAcc', 'S', 'stat', 'wpos', 'WH', 'foamB', 'foamA', 'mistA', 'outP', 'OH', 'damp', 'outBox', 'outIdx', 'srcA', 'cloudV', 'gDrop', 'gGain', 'gBin', 'gFilm', 'GN']) enc.clearBuffer(R[n].buf);
+    if (g.kernels['spill.wetInit']) g.compute(enc, 'spill', p => p.run('spill.wetInit', 128, 96, 1, { wetOut: R.wetTex }));
+    this.bakeSolids(enc);
+    g.compute(enc, 'init', p => { p.run('fluid.fill', NX / 4, NY / 4, NZ / 4); p.run('fluid.fillEnd', 1); });
+    this.encodeSort(enc); this.encodeSurface(enc, true); this.encodeDamp(enc); q.submit([enc.finish()]);
+  }
+  /** Dry the ground and shape it for another kind of floor: 0 slabs, 1 soil, 2 boards, 3 smooth. */
+  setGround(k) { if (this.ground === k) return; this.ground = k; if (!this.scene || !this.gpu.kernels['spill.wetInit']) return; this.setParams(this.lastDt ?? 1 / 60, 1); const e = this.gpu.device.createCommandEncoder(); this.gpu.compute(e, 'spill', p => p.run('spill.wetInit', 128, 96, 1, { wetOut: this.gpu.res.wetTex })); this.gpu.device.queue.submit([e.finish()]); }
+  writePrims() {
+    const d = new Float32Array(MAX_PRIMS * 16);
+    this.prims.forEach((p, i) => { d.set([...p.pos, PRIM[p.type], ...(p.size ?? [1, 1, 1]), p.blend ?? 0, ...(p.q ?? [0, 0, 0, 1]), p.mat ?? 0, p.op ?? 0, p.noise ?? 0, p.freq ?? 1], i * 16); });
+    this.gpu.device.queue.writeBuffer(this.gpu.res.prims.buf, 0, d);
+  }
+  bakeSolids(enc) {
+    const [NX, NY, NZ] = this.dims, F = this.fdims;
+    this.gpu.compute(enc, 'init', p => { p.run('solids.bake', F[0] / 4, F[1] / 4, F[2] / 4, { out: this.gpu.res.solidTex }); p.run('solids.fractions', NX / 4, NY / 4, NZ / 4); });
+    this.pudStep = 0;
+  }
+  rebake() { this.writePrims(); this.setParams(this.lastDt ?? 1 / 60, 1); const e = this.gpu.device.createCommandEncoder(); this.bakeSolids(e); this.gpu.device.queue.submit([e.finish()]); }
+
+  addBody({ shape = 'box', pos, half = [0.2, 0.2, 0.2], q = [0, 0, 0, 1], density = 0.5, vel = [0, 0, 0], ang = [0, 0, 0], mat = 0, color = [0.8, 0.3, 0.1], rough = 0.4 }, push = true) {
+    const s = SHAPES[shape], [a, b, c] = half;
+    const vol = [4.19 * a ** 3, 8 * a * b * c, 2 * Math.PI * a * a * b, 2 * Math.PI ** 2 * (a - b) * b * b, 0.33 * a ** 3][s];
+    const R = [a, Math.hypot(a, b, c), Math.hypot(a, b), a, 0.85 * a][s];
+    const full = this.bodyCount >= MAX_BODIES, i = full ? (this.recycle = ((this.recycle ?? -1) + 1) % MAX_BODIES) : this.bodyCount++;
+    const rec = [...pos, 1 / (vol * density * 1000), ...q, ...vel, s, ...ang, mat, a, b, c, R, 0, 0, 0, vol, 0, 0, 0, density, ...color, rough];
+    if (push) for (let y = 0, z = new Uint32Array(48); y < 48; y++) this.gpu.device.queue.writeBuffer(this.gpu.res.damp.buf, (this.cells + i * 48 + y * 1152) * 4, z); // new objects start dry
+    if (push) this.gpu.device.queue.writeBuffer(this.gpu.res.bodies.buf, i * 128, new Float32Array(rec)); else this.bodyData.set(rec, i * 32);
+    return i;
+  }
+  pushBodies() { this.gpu.device.queue.writeBuffer(this.gpu.res.bodies.buf, 0, this.bodyData); }
+
+  /** Height of the glass in whole cells. A closed tank reaches up to the lid. */
+  get rimCells() { return this.cfg.open && this.gpu.kernels['spill.move'] ? Math.min(this.dims[1], Math.max(4, Math.round(this.cfg.rim / this.h))) : this.dims[1]; }
+
+  // ---- stepping ----------------------------------------------------------------------------
+  setParams(dt, sub) {
+    const c = this.cfg, s = this.scene, t = this.tool, b = this.blast, g = this.gravity ?? s.gravity ?? [0, -9.81, 0];
+    this.P.set({ gy: this.groundY ?? -0.32, gravity: [...g, 0], dt: dt / sub, h: this.h, time: this.time, flip: c.flip, affDamp: c.affDamp, vmax: Math.min(c.vmax, 5 * this.h * sub / dt * 1.5), densK: c.densK, foamE: c.foamE, foamRate: c.foamRate, cohere: c.cohere, foamLife: c.foamLife, foamLay: c.foamLay, fallAir: c.fallAir, frameDt: dt,
+      dropR: c.dropR, surfR: c.surfR, w0: 2.154, nBodies: this.bodyCount, nPrims: this.prims.length, hasSolid: +(this.prims.length > 0), frame: this.frame, ghost: +this.cfg.ghost, sheets: +this.cfg.sheets, open: +(this.cfg.open && !!this.gpu.kernels['spill.move']), rim: this.rimCells, beads: c.beads, lip: c.lip, ground: this.ground ?? 0,
+      tool: t ? [...t.pos, t.r] : [0, 0, 0, 0], toolDir: t ? [...t.dir, t.len] : [0, 0, 0, 0], toolVel: t ? [...t.vel, t.k] : [0, 0, 0, 0],
+      blast: b ? [...b.pos, b.r] : [0, 0, 0, 0], blastV: b ? b.v : 0, vortex: s.vortex ? [s.vortex.pos[0] / this.h, s.vortex.pos[1] / this.h, s.vortex.r / this.h, s.vortex.k] : [0, 0, 1, 0],
+      wave: s.wave ? [s.wave.amp, s.wave.omega, s.wave.width / this.h, (s.waterY ?? 0.7) / this.h] : [0, 0, 0, 0],
+      sink: s.sink ? [...s.sink.pos.map(v => v / this.h), 1] : [0, 0, 0, 0], sinkExt: s.sink ? [...s.sink.half.map(v => v / this.h), 0] : [0, 0, 0, 0],
+      grab: this.grab ? [...this.grab.pos, this.grab.id + 1] : [0, 0, 0, 0] });
+    this.P.upload(); this.lastDt = dt;
+  }
+
+  /** Advance by dt seconds. Submits one command buffer for sources and one for the solver. */
+  step(dt) {
+    const g = this.gpu, q = g.device.queue, sub = this.sub = this.cfg.substeps || (dt > 0.0095 ? 2 : 1);
+    this.time += dt; this.frame++; this.setParams(dt, sub);
+    for (const e of [...(this.scene.emitters ?? []), ...this.emitQueue.splice(0)]) this.emit(e, dt);
+    const enc = g.device.createCommandEncoder();
+    const out = !!g.kernels['spill.move'];
+    for (let s = 0; s < sub; s++) { if (out) this.encodeFlight(enc); this.encodeSort(enc); this.encodeSubstep(enc, s); }
+    if (this.cfg.foam) this.encodeFoam(enc);
+    if (out) this.encodeSpill(enc); if (this.cfg.density) this.encodeDensity(enc);
+    this.encodeSurface(enc); this.encodeDamp(enc); this.encodePuddles(enc); this.encodeGlass(enc); enc.clearBuffer(g.res.srcA.buf);
+    q.submit([enc.finish()]); if (this.blast && (this.blast.t -= dt) <= 0) this.blast = null; this.watch();
+  }
+  /** Even skipped solver steps cost time to encode, so all of them are only there while the water hits something hard.
+   *  The first extra density step is always there; once it is used, the others join within a few frames. */
+  watch() {
+    if (this.hard > 0) this.hard--; if (this.watching || !this.cfg.moreRho) return; this.watching = true;
+    this.gpu.read(this.gpu.res.S).then(S => { if (S[4] + S[5] > 0) this.hard = 20; this.watching = false; }, () => { this.watching = false; });
+  }
+  emit(e, dt) {
+    if (e.until && this.time > e.until) return;
+    const g = this.gpu, h = this.h, sp = Math.hypot(...e.vel); let n, rate = 1, acc = 0;
+    if (e.shape === 'ball') n = 4.19 * (e.r / h) ** 3 * 8; else if (e.shape === 'box') n = 8 * e.half[0] * e.half[1] * e.half[2] / h ** 3 * 8;
+    else { rate = Math.PI * (e.r / h) ** 2 * sp * dt / h * 8; acc = e.acc ?? 0; const f = rate + acc; n = Math.floor(f); e.acc = f - n; }
+    n = Math.min(Math.round(n), 4e5); if (n < 1) return;
+    this.E.set({ pos: [...e.pos.map(v => v / h), (e.r ?? 0) / h], vel: [...e.vel, e.turb ?? 0], ext: e.half ? [...e.half.map(v => v / h), 0] : [0, 0, 0, 0], count: n, rate, acc, sway: this.cfg.sway ?? 0.3, first: this.fed = (this.fed ?? 0) >>> 0, seed: (this.frame * 7793 + Math.random() * 1e6) >>> 0, shape: e.shape === 'ball' ? 1 : e.shape === 'box' ? 2 : 0 }).upload();
+    const enc = g.device.createCommandEncoder(); g.compute(enc, 'emit', p => { p.run('fluid.emit', Math.ceil(n / 256)); p.run('fluid.emitEnd', 1); });
+    g.device.queue.submit([enc.finish()]); this.fed += n;
+  }
+
+  /** Wet marks on rocks and objects. */
+  encodeDamp(enc) {
+    const R = this.gpu.res, [NX, NY, NZ] = this.dims;
+    this.gpu.compute(enc, 'damp', p => { if (this.prims.length) p.run('damp.solid', NX / 8, NY / 8, NZ / 4, { out: R.dampTex }); if (this.bodyCount) p.run('damp.bodies', 6 * this.bodyCount, 6, 1, { out: R.bodyDamp }); });
+  }
+  /** Water in the hollows of the rocks (puddle.wgsl). Finding the hollows takes many small steps, spread over the first half second. */
+  encodePuddles(enc) {
+    if (!this.prims.length || this.scene.metal) return; const R = this.gpu.res, [NX, , NZ] = this.dims, x = NX / 2, z = NZ / 2, fill = 4 * (NX + NZ), name = 320;
+    this.gpu.compute(enc, 'damp', p => { const s = this.pudStep;
+      if (s < fill + name) { if (!s) { p.run('puddle.top', x, z); p.run('puddle.show', x, z, 1, { out: R.pudTex }); } for (let i = 0; i < 48; i++) p.run(s + i < fill ? 'puddle.fill' : 'puddle.name', x, z); this.pudStep += 48; return; }
+      if (this.pudStep++ & 1) return; // levels change slowly: every second frame is enough
+      p.run('puddle.gain', x, z); p.run('puddle.live', x, z); p.run('puddle.show', x, z, 1, { out: R.pudTex }); });
+  }
+  /** Drops and streams on both sides of the panes. */
+  encodeGlass(enc) {
+    const g = this.gpu, [NX, NY, NZ] = this.dims, n = this.maxG / 256; if (!this.cfg.beads) return;
+    g.compute(enc, 'glass', p => { p.run('glass.film', Math.ceil((NX + NZ) / 2), NY / 8, 1, { paneOut: g.res.paneTex }); if (this.cfg.open && g.kernels['spill.move']) p.ind('glass.spat', g.res.outArgs, 0); });
+    enc.clearBuffer(g.res.gBin.buf, 0, 4 * (1536 * 128 * 8 + 32768 * 16)); /* the tracks behind them stay */
+    g.compute(enc, 'glass', p => { p.run('glass.bin', n); p.run('glass.join', n); p.run('glass.slide', n);
+      if (this.bodyCount || this.prims.length) { const m = this.maxD / 256; p.run('cling.kin', 1); p.run('cling.bin', m); p.run('cling.join', m); p.run('cling.run', m); p.run('cling.fade', 1024); } });
+  }
+  /** Water outside the tank: droplets in flight and the film on the ground. */
+  /** Water outside the tank flies on. Once per substep, so that what leaves in between does not bunch up at the rim. */
+  encodeFlight(enc) {
+    const g = this.gpu, R = g.res; g.compute(enc, 'spill', p => { p.run('outlist.count', 1); p.run('spill.begin', 1); p.ind('spill.move', R.outArgs, 0); p.run('spill.end', 1); });
+    for (const n of ['outP', 'outV']) [R[n], R[n + '2']] = [R[n + '2'], R[n]];
+  }
+  encodeSpill(enc) {
+    const g = this.gpu, R = g.res;
+    g.compute(enc, 'spill', p => { p.run('spill.wet', 128, 96, 1, { wetIn: R.wetTex, wetOut: R.wetTmp }); });
+    [R.wetTex, R.wetTmp] = [R.wetTmp, R.wetTex];
+    enc.clearBuffer(R.cloudA.buf); enc.clearBuffer(R.cloudV.buf); g.compute(enc, 'spill', p => { p.run('outlist.count', 1); p.ind('spill.cloud', R.outArgs, 0); p.run('spill.cloudMap', 12, 8, 16, { cloudOut: R.cloudTex }); });
+  }
+  encodeSort(enc) {
+    const g = this.gpu, R = g.res, C = this.cells; enc.clearBuffer(R.cellCount.buf);
+    g.compute(enc, 'sort', p => {
+      p.ind('fluid.count', R.args, 0);
+      p.run('fluid.reduce256', Math.ceil(C / 256), 1, 1, { src: R.cellCount, dst: R.sum1 });
+      p.run('fluid.reduce256', Math.ceil(R.sum1.count / 256), 1, 1, { src: R.sum1, dst: R.sum2 });
+      p.run('fluid.scan256', 1, 1, 1, { src: R.sum2, carry: R.zero, dst: R.off2 });
+      p.run('fluid.scan256', Math.ceil(R.sum1.count / 256), 1, 1, { src: R.sum1, carry: R.off2, dst: R.off1 });
+      p.run('fluid.scan256', Math.ceil(C / 256), 1, 1, { src: R.cellCount, carry: R.off1, dst: R.cellStart });
+      p.ind('fluid.reorder', R.args, 0);
+      p.run('fluid.sortEnd', 1);
+    });
+    for (const n of ['pos', 'vel', 'aff']) { const a = R[n], b = R[n + '2']; R[n] = b; R[n + '2'] = a; }
+  }
+
+  /** Cell types, forces and the pressure system. The surface dates from the end of the last frame, so
+   *  substep s looks it up where the flow came from. */
+  gridSetup(p, x, s = 0) {
+    const R = this.gpu.res, G = this.cfg.ghost ? '@GHOST' : '', lag = this.lagU[Math.min(s, 3)]; lag.set({ k: s * this.lastDt / this.sub / this.h }).upload();
+    this.classify(p, x, G, lag); p.ind('fluid.gridUpdate', R.tileArgs, 112); if (G) p.ind('fluid.ghost', R.tileArgs, 112, { lag });
+    p.ind('fluid.setup' + G, R.tileArgs, 0, { r: R.pr }); this.coarsen(p);
+  }
+  encodeSubstep(enc, s) {
+    const g = this.gpu, R = g.res, G = this.cfg.ghost; enc.clearBuffer(R.gridA.buf);
+    const [NX, NY, NZ] = this.dims;
+    g.compute(enc, 'p2g', p => this.cfg.globalP2G ? p.ind('fluid.p2g', R.args, 0) : p.run('fluid.p2gTile', Math.ceil(NX / 8), Math.ceil(NY / 8), Math.ceil(NZ / 4)));
+    g.compute(enc, 'grid', p => this.gridSetup(p, R.prs, s));
+    g.compute(enc, 'pressure', p => {
+      p.ind('mg.residual', R.tileArgs, 0, { L: this.levels[0].U, x: R.prs, r: R.pr }); this.pcg(p, R.prs, this.cfg.pcg, this.hard > 0 ? this.cfg.more : 0, 0);
+    });
+    g.compute(enc, 'project', p => {
+      p.ind(G ? 'fluid.project@GHOST' : 'fluid.project', R.tileArgs, 112, { x: R.prs });
+      for (let i = 0; i < 4; i++) p.ind(G && !i ? 'fluid.extrapolate@FIRST' : 'fluid.extrapolate', R.tileArgs, 112, i & 1 ? { src: R.gridU2, dst: R.gridU } : { src: R.gridU, dst: R.gridU2 });
+      if (this.prims.length) { p.ind('fluid.constrain', R.tileArgs, 112, { src: R.gridU, dst: R.gridU2 }); [R.gridU, R.gridU2] = [R.gridU2, R.gridU]; }
+    });
+    if (this.bodyCount) {
+      enc.clearBuffer(R.bodyAcc.buf); enc.copyBufferToBuffer(R.bodies.buf, 0, R.bodies0.buf, 0, R.bodies.size);
+      g.compute(enc, 'bodies', p => { p.ind('bodies.force', R.tileArgs, 0, { x: R.prs }); p.run('bodies.step', Math.ceil(MAX_BODIES / 16)); });
+    }
+    g.compute(enc, 'g2p', p => p.ind('fluid.g2p', R.args, 0));
+  }
+  encodeFoam(enc) {
+    const g = this.gpu, R = g.res, n = Math.ceil(this.maxW / 256), F = this.fdims; enc.clearBuffer(R.foamA.buf); enc.clearBuffer(R.foamB.buf);
+    g.compute(enc, 'whitewater', p => {
+      p.run('whitewater.begin', 1); p.ind('whitewater.spawn', R.args, 0); p.run('whitewater.move', n); p.run('whitewater.splat', n);
+      p.run('whitewater.resolve', F[0] / 8, F[1] / 8, F[2] / 4, { out: R.foamTex });
+    });
+    const pass = enc.beginRenderPass({ label: 'lace', colorAttachments: [{ view: R.foamSp.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }], timestampWrites: g.prof.slot('lace') });
+    const k = g.kernels['whitewater.lace']; pass.setPipeline(k.pipeline); pass.setBindGroup(0, g.bind(k)); pass.drawIndirect(R.WH.buf, 32); pass.end();
+    const fresh = !(this.time > this.foamT); this.foamT = this.time; // time went back: the scene starts over
+    this.Fl.set({ fresh: +fresh, boil: this.cfg.boil, pop: this.cfg.pop, holes: this.cfg.holes, shred: this.cfg.shred, stir: this.cfg.stir, shut: this.cfg.shut, fine: this.cfg.fine, beat: this.cfg.beat, gath: this.cfg.gath, sunk: this.cfg.sunk, milk: this.cfg.milk, lump: this.cfg.lump }).upload();
+    g.compute(enc, 'lace2', p => { p.run('foam.top', Math.ceil(this.dims[0] / 8), Math.ceil(this.dims[2] / 8)); p.run('foam.flow', Math.ceil(R.flowA.size[0] / 8), Math.ceil(R.flowA.size[1] / 8), 1, { flowA: R.flowA, flowB: R.flowB }); p.run('foam.sim', Math.ceil(R.foamQA.size[0] / 8), Math.ceil(R.foamQA.size[1] / 8), 1, { flowA: R.flowB, foamQA: R.foamQA, foamQB: R.foamQB }); p.run('foam.weave', Math.ceil(R.foamMap.size[0] / 8), Math.ceil(R.foamMap.size[1] / 8), 1, { flowA: R.flowB, foamQA: R.foamQB, foamMap: g.mipView(R.foamMap, 0) });
+      for (let m = 1; m < R.foamMap.mips; m++) p.run('foam.shrink', Math.ceil((R.foamMap.size[0] >> m) / 8), Math.ceil((R.foamMap.size[1] >> m) / 8), 1, { foamIn: g.mipView(R.foamMap, m - 1), foamMap: g.mipView(R.foamMap, m) }); }); [R.flowA, R.flowB] = [R.flowB, R.flowA]; [R.foamQA, R.foamQB] = [R.foamQB, R.foamQA];
+  }
+  encodeDensity(enc) {
+    const g = this.gpu, R = g.res; enc.clearBuffer(R.gridA.buf); enc.clearBuffer(R.psi.buf);
+    g.compute(enc, 'density', p => {
+      p.ind('fluid.p2gRho', R.args, 0); this.classify(p, R.psi); p.ind('fluid.setupRho', R.tileArgs, 0, { r: R.pr }); this.coarsen(p);
+      this.pcg(p, R.psi, this.cfg.pcgRho, this.hard > 0 ? this.cfg.moreRho : Math.min(1, this.cfg.moreRho), 1);
+      p.ind('fluid.project@DENS', R.tileArgs, 112, { x: R.psi });
+      p.ind('fluid.extrapolate', R.tileArgs, 112, { src: R.gridU, dst: R.gridU2 }); p.ind('fluid.extrapolate', R.tileArgs, 112, { src: R.gridU2, dst: R.gridU });
+      p.ind('fluid.shift', R.args, 0);
+    });
+  }
+  classify(p, x, variant = '', lag) {
+    const R = this.gpu.res, [NX, NY, NZ] = this.dims, T = [Math.ceil(NX / 8), Math.ceil(NY / 8), Math.ceil(NZ / 4)];
+    p.run('fluid.tilesReset', 1); p.run('fluid.classify' + variant, ...T, { x, z: R.pz, p: R.pp, lag });
+    p.run('fluid.band', Math.ceil(T[0] / 4), Math.ceil(T[1] / 4), Math.ceil(T[2] / 4));
+  }
+  coarsen(p) {
+    const L = this.levels;
+    for (let l = 0; l + 1 < L.length; l++) {
+      const n = L[l + 1].n; p.run('mg.coarsen' + (l ? '' : '@LEVEL0'), Math.ceil(n[0] / 8), Math.ceil(n[1] / 8), Math.ceil(n[2] / 4),
+        { L: L[l].U, co: L[l].co, cc: L[l + 1].co, xc: L[l + 1].x, bc: L[l + 1].b });
+    }
+  }
+  vcycle(p, b, x, more) {
+    const L = this.levels, R = this.gpu.res, A = more ? R.gateArgs : R.tileArgs, last = L.length - 1;
+    const at = l => l ? { L: L[l].U, co: L[l].co, b: L[l].b, x: L[l].x } : { L: L[0].U, b, x };
+    const nm = (n, l) => `mg.${n}${l ? '' : '@LEVEL0'}`;
+    for (let l = 0; l < last; l++) { p.ind(nm('pre', l), A, l * 16, at(l)); p.ind(nm('restrict', l), A, (l + 1) * 16, { ...at(l), bc: L[l + 1].b }); }
+    if (more) p.ind('mg.bottom', A, 128, at(last)); else p.run('mg.bottom', 1, 1, 1, at(last));
+    for (let l = last - 1; l >= 0; l--) { p.ind(nm('postB', l), A, l * 16, { ...at(l), xc: L[l + 1].x }); p.ind(nm('postR', l), A, l * 16, at(l)); }
+  }
+  /** Conjugate gradients: `iters` steps, then up to `more` that the GPU skips once the error is small. Calm water never
+   *  needs them, a hard impact does for a few frames. `which`: 0 pressure, 1 density. */
+  pcg(p, x, iters, more = 0, which = 0) {
+    const R = this.gpu.res, L = this.levels[0].U, r = R.pr, z = R.pz, d = R.pp;
+    for (let k = 0; k < iters + more; k++) {
+      const x1 = k >= iters, A = x1 ? R.gateArgs : R.tileArgs, one = n => x1 ? p.ind(n, A, 128) : p.run(n, 1);
+      if (x1) { const u = this.gates[which * 2 + (k > iters)]; u.set({ d: [which ? this.cfg.tolRho : this.cfg.tol, which, +(k === iters), 0] }).upload(); p.run('mg.gate', 1, 1, 1, { gate: u }); }
+      this.vcycle(p, r, z, x1);
+      p.ind('mg.dotRZ', A, 0, { L, r, z }); one(k ? 'mg.reduce@BETA' : 'mg.reduce'); p.ind('mg.dir', A, 0, { L, z, p: d });
+      p.ind('mg.spmv', A, 0, { L, p: d, Ap: R.pAp }); one('mg.reduce@ALPHA'); p.ind('mg.axpy', A, 0, { L, p: d, Ap: R.pAp, x, r });
+    }
+  }
+
+  /** Surface of the water that left the tank (outlist.wgsl, outer.wgsl). Costs next to nothing while there is none. */
+  encodeOuter(enc) {
+    const g = this.gpu, R = g.res, nq = Math.ceil(this.nQ / 64); for (const b of ['QA', 'QB', 'QC']) enc.clearBuffer(R[b].buf);
+    if (!this.cfg.open || !g.kernels['spill.move']) { this.phiQnow = R.phiQ; g.compute(enc, 'outer', p => p.run('outlist.args', 1)); return; }
+    g.compute(enc, 'outer', p => {
+      p.ind('outlist.edge', R.args, 0); p.run('outlist.both', 1); p.ind('outlist.tally', R.outArgs, 16); p.ind('outlist.mark', R.outArgs, 16); p.run('outlist.alloc', nq); p.run('outlist.args', 1);
+      let s = R.outTmp, t = R.outIdx; for (const ax of [0, 1, 2]) { p.run('outlist.dist', nq, 1, 1, { axis: this.axes[ax], src: s, dst: t }); [s, t] = [t, s]; }
+      p.ind('outer.clear', R.QA, 16); p.ind('outer.bin', R.outArgs, 16); p.ind('outer.gather', R.QA, 16, { fldO: R.fldQ }); let a = R.fldQ, b = R.fldQ2;
+      for (const ax of [0, 1, 2]) { p.ind('outer.blur', R.QA, 16, { fldI: a, fldO: b, axis: this.axes[ax] }); [a, b] = [b, a]; }
+      p.ind('outer.phi', R.QA, 16, { fldI: a, phiQo: R.phiQ }); let c = R.phiQ, d = R.phiQ2;
+      for (let i = 0; i < this.cfg.smooth; i++) { p.ind('outer.smooth', R.QA, 16, { phiQi: c, phiQo: d }); [c, d] = [d, c]; }
+      p.ind('outer.atlas', R.QA, 32, { phiQi: c, out: R.phiO }); p.ind('outer.hide', R.outArgs, 0, { fldI: a, phiQi: c }); this.phiQnow = c;
+    });
+  }
+  encodeSurface(enc, init = false) {
+    this.encodeOuter(enc);
+    const g = this.gpu, R = g.res, F = this.fdims; enc.clearBuffer(R.binA.buf); enc.clearBuffer(R.DA.buf); enc.clearBuffer(R.mistA.buf); if (!this.cfg.foam) enc.clearBuffer(R.foamB.buf);
+    if (init) { enc.clearBuffer(R.gridA.buf); }
+    g.compute(enc, 'surface', p => {
+      if (init) { p.ind('fluid.p2gRho', R.args, 0); this.classify(p, R.psi); }
+      const A = R.surfArgs; p.run('surface.args', 1); p.ind('surface.bin', R.args, 0); p.ind('surface.gather', A, 0, { out: R.sA });
+      let a = R.sA, b = R.sB;
+      for (const ax of [0, 1, 2]) { p.ind('surface.blur', A, 0, { src: a, axis: this.axes[ax], out: b }); [a, b] = [b, a]; }
+      p.run('surface.phiClear', F[0] / 8, F[1] / 8, F[2] / 4, { out: R.phiTex }); p.run('surface.phiClear', F[0] / 8, F[1] / 8, F[2] / 4, { out: R.phiTmp });
+      p.ind('surface.phi', A, 0, { src: a, out: R.phiTex, phiQi: this.phiQnow }); 
+      for (let i = 0; i < this.cfg.smooth; i++) p.ind('surface.smooth', A, 0, i & 1 ? { src: R.phiTmp, out: R.phiTex } : { src: R.phiTex, out: R.phiTmp });
+      if (this.cfg.smooth & 1) [R.phiTex, R.phiTmp] = [R.phiTmp, R.phiTex];
+      p.ind('surface.drops', R.args, 0, { src: a, phiT: R.phiTex }); p.run('surface.dropsEnd', 1); p.run('surface.mist', Math.ceil(F[0] / 32), Math.ceil(F[1] / 32), Math.ceil(F[2] / 16), { out: R.mistTex });
+      const B = F.map(v => Math.ceil(v / 32)); p.run('surface.bricks', ...B, { src: R.phiTex });
+      p.run('surface.brickDist', ...B, { axis: this.axes[0], src: R.bricksA, dst: R.bricksB });
+      p.run('surface.brickDist', ...B, { axis: this.axes[1], src: R.bricksB, dst: R.bricksA });
+      p.run('surface.brickDist', ...B, { axis: this.axes[2], src: R.bricksA, dst: R.bricksB });
+    });
+  }
+
+  /** Read back diagnostics: used by the test harness and the HUD. */
+  async stats() {
+    const g = this.gpu, R = g.res, enc = g.device.createCommandEncoder(); enc.clearBuffer(R.stat.buf);
+    g.compute(enc, 'stats', p => { p.run('fluid.stats', Math.ceil(this.maxP / 256), 1, 1, { r: R.pr }); p.ind('fluid.statsGrid', R.tileArgs, 0, { r: R.pr }); });
+    g.device.queue.submit([enc.finish()]);
+    const [wh, s, ct, S, da, oh] = await Promise.all([g.read(R.WH, 0, 64, Uint32Array), g.read(R.stat, 0, 32, Uint32Array), g.read(R.CT, 0, 16, Uint32Array), g.read(R.S), g.read(R.DA, 0, 16, Uint32Array), g.read(R.OH, 0, 32, Uint32Array)]);
+    this.count = ct[0];
+    return { particles: ct[0], vmax: s[0] / 1000, ke: s[1] / 8 / Math.max(1, ct[0]), meanY: s[2] / 4 / Math.max(1, ct[0]) * this.h,
+      fluidCells: s[3], ppc: ct[0] / Math.max(1, s[3]), resMean: s[4] / 1e4 / Math.max(1, s[3]), resMax: s[5] / 1e5, rho0: S[3], rho: S[0], more: [S[4], S[5]], left: [S[6], S[7]], spray: wh[4] / 6, drops: da[1], foam: wh[9], outside: Math.min(oh[5], this.maxO), landed: oh[1], foamSpawned: wh[0] };
+  }
+}

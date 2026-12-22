@@ -1,0 +1,5 @@
+# Comparison pictures and recordings of the work in progress: large, and some contain reference photos by other people
+shots/
+# Local tool settings
+.claude/
+*.log
