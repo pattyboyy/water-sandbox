@@ -54,7 +54,7 @@ fn velAt(p: vec3f) -> vec3f {
   var p = q.xyz; var v = wvel[i]; let dt = P.frameDt; let away = any(p.xz < vec2f(0.0)) || any(p.xz > Nf.xz) || p.y > Nf.y; let ps = vec3f(p.x, select(p.y, min(p.y, Nf.y - 4.0), P.open > 0u), p.z); /* water is handed over near the open top, so the last cells look like those below */ var f = textureSampleLevel(phiTex, smp, ps / Nf, 0.0).x; if (away) { f = 1.0; }
   if (f > 0.55) { // spray: ballistic, light air drag that grows for small drops
     v = vec4f((v.xyz + P.gravity.xyz * dt) * exp(-dt * mix(0.9, 0.15, v.w)), v.w); p += v.xyz * dt / P.h; q.w -= dt * 0.55;
-    let s = atomicAdd(&WH[4], 6u) / 6u; if (s < u32(MAXW)) { sprayIdx[s] = i; }
+    let s = atomicAdd(&WH[4], 3u * FINE) / (3u * FINE); if (s < u32(MAXW)) { sprayIdx[s] = i; }
   } else {
     let u = velAt(ps); let e = vec2f(0.75, 0.0); let hit = distance(v.xyz, u); if (hit > 1.0) { atomicAdd(&WH[24u + part(p)], u32(min(hit * hit, 60.0) * 4.0)); } // for sound.js: a flying drop lands
     let n = normalize(vec3f(textureSampleLevel(phiTex, smp, (ps + e.xyy) / Nf, 0.0).x - textureSampleLevel(phiTex, smp, (ps - e.xyy) / Nf, 0.0).x, textureSampleLevel(phiTex, smp, (ps + e.yxy) / Nf, 0.0).x - textureSampleLevel(phiTex, smp, (ps - e.yxy) / Nf, 0.0).x,

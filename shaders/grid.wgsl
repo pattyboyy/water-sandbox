@@ -13,6 +13,12 @@ fn inb(c: vec3i) -> bool { return all(c >= vec3i(0)) && all(c < N); }
 fn tileBase(t: u32) -> vec3i {
   let i = i32(t); return vec3i(i % TN.x, (i / TN.x) % TN.y, i / (TN.x * TN.y)) * TILE;
 }
+// Drops drawn for a loose parcel and for a piece of spray (spray.wgsl), three corners each.
+//#if HALF
+const SHOWN = 16u; const FINE = 3u;
+//#else
+const SHOWN = 8u; const FINE = 1u;
+//#endif
 // Parcel speed with a ninth of the gradient in w. Phones keep it in 8 bytes instead of 16, as exact as the gradients next to it: their memory is slow.
 //#if HALF
 fn speed(q: vec2u) -> vec4f { return vec4f(unpack2x16float(q.x), unpack2x16float(q.y)); }

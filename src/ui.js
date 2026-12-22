@@ -66,7 +66,7 @@ export function buildUI(app) {
   root.append(scenes, menu, more, panel, el('footer', {}, offer, hint, el('div', { id: 'dock' }, ctl, bar)), hud); app.setTool('stir'); snd.onChange = () => { said(); if (document.activeElement?.ariaLabel !== 'Volume') sync.forEach(f => f()); };
   setInterval(() => { const t = app.gpu.prof.times, sum = Object.values(t).reduce((a, b) => a + b, 0); hud.textContent = `${Math.round(app.fps ?? 0)} fps   ${sum.toFixed(1)} ms GPU   ${Math.round(r.opt.scale * 100)}% res   ${(fluid.count / 1e6).toFixed(2)} M particles`;
     const pre = panel.querySelector('#prof'); if (pre.offsetParent) pre.textContent = Object.entries(t).sort((a, b) => b[1] - a[1]).map(([k, v]) => k.padEnd(12) + v.toFixed(2).padStart(6)).join('\n'); }, 400);
-  setInterval(async () => { if (document.hidden || app.gpu.lost) return; fluid.count = (await app.gpu.read(app.gpu.res.CT, 0, 16, Uint32Array))[0]; }, 700);
+  setInterval(async () => { if (document.hidden || app.gpu.lost) return; fluid.count = (await app.gpu.read(app.gpu.res.CT, 0, 16, Uint32Array))[1]; }, 700);
   addEventListener('keydown', e => { if (e.target.matches('select') || e.ctrlKey || e.metaKey || e.altKey) return; const k = e.key.toUpperCase(), ids = Object.keys(SCENES);
     if (e.code === 'Space') { e.preventDefault(); e.target.blur?.(); app.setPaused(!app.paused); } else if (k === 'M') snd.set(!snd.on); else if (k === 'R') app.load(app.sceneId); else if (k === 'H') root.hidden = !root.hidden; else if (+k >= 1 && ids[+k - 1]) app.load(ids[+k - 1]);
     else { const t = Object.keys(TOOLS).find(t => TOOLS[t].key === k); if (t) app.setTool(t); } });

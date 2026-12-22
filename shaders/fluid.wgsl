@@ -9,16 +9,16 @@
   let p = pos[i].xyz;
   if (p.x < 0.0) { slot[i] = 0xffffffffu; return; }
 //#if ORDER
-  let c = idx(vec3i(p)); slot[i] = c | (atomicAdd(&cellCount[c], 1u) << 18u); // phones: the cell goes along, so that the next step need not read the place again
+  let c = idx(vec3i(p)); slot[i] = c | (atomicAdd(&cellCount[c], 1u) << CELLB); // the cell goes along, so that the next step need not read the place again
 //#else
   slot[i] = atomicAdd(&cellCount[idx(vec3i(p))], 1u);
 //#endif
 }
 //#kernel order
 //#use CT:r slot:r cellStart:r order:rw
-// Phones: parcels hardly move from one frame to the next, so most of the time only their order is written down (4 bytes each); every few frames `reorder` really moves them (48 bytes each).
+// Parcels hardly move from one step to the next, so most of the time only their order is written down (4 bytes each); every eighth time or so `reorder` really moves them (48 bytes each).
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= CT[0]) { return; } let s = slot[i]; if (s == 0xffffffffu) { return; } order[cellStart[s & 0x3ffffu] + (s >> 18u)] = i;
+  let i = g.x; if (i >= CT[0]) { return; } let s = slot[i]; if (s == 0xffffffffu) { return; } order[cellStart[s & ((1u << CELLB) - 1u)] + (s >> CELLB)] = i;
 }
 //#kernel reduce256
 //#use src:r:u32 dst:rw:u32
@@ -61,7 +61,7 @@ var<workgroup> w: array<array<u32, 256>, 2>;
   let i = g.x; if (i >= CT[0]) { return; }
   let s = slot[i]; if (s == 0xffffffffu) { return; }
 //#if ORDER
-  let j = cellStart[s & 0x3ffffu] + (s >> 18u); pos2[j] = pos[i]; vel2[j] = vel[i]; aff2[j] = aff[i];
+  let j = cellStart[s & ((1u << CELLB) - 1u)] + (s >> CELLB); pos2[j] = pos[i]; vel2[j] = vel[i]; aff2[j] = aff[i];
 //#else
   let p = pos[i]; let j = cellStart[idx(vec3i(p.xyz))] + s;
   pos2[j] = p; vel2[j] = vel[i]; aff2[j] = aff[i];
@@ -71,7 +71,10 @@ var<workgroup> w: array<array<u32, 256>, 2>;
 //#use CT:rw cellStart:r cellCount:r args:rw
 @compute @workgroup_size(1) fn main() {
   let last = u32(NX * NY * NZ) - 1u; let n = cellStart[last] + cellCount[last];
+  CT[1] = n; // how many there are. If they were moved, what is gone has been left out
+//#if !ORDER
   CT[0] = n; args[0] = (n + 255u) / 256u; args[1] = 1u; args[2] = 1u;
+//#endif
 }
 
 // ============================== particle sources ==========================================
@@ -243,20 +246,14 @@ var<workgroup> far: array<atomic<i32>, 6>; var<workgroup> sumR: array<atomic<i32
 
 // ============================== grid setup ================================================
 //#kernel wipe
-//#if LIST
 //#use z:rw:f32 p:rw:f32 idiag:rw tiles:rw bandTiles:rw tileArgs:rw
-//#else
-//#use z:rw:f32 p:rw:f32 idiag:rw
-//#endif
 // The solver starts from zero. Not part of classify: phones allow a shader no more than 8 buffers (tools/lint.mjs counts them).
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
   let c = vec3i(g); if (inb(c)) { let i = idx(c); z[i] = 0.0; p[i] = 0.0; idiag[i] = 0.0; }
-//#if LIST
-  // Phones start one group per place in the lists, not per tile (fluid.js, `full`): a place that stays empty names a tile far outside, where every shader stops.
+  // One group starts per place in the lists, not per tile (fluid.js, `full`): a place that stays empty names a tile far outside, where every shader stops.
   let t = w.x + u32(TN.x) * (w.y + u32(TN.y) * w.z); let all = u32(TN.x * TN.y * TN.z); if (l != 0u) { return; }
-  if (t == 0u) { for (var k = 0u; k < 8u; k++) { tileArgs[k * 4u] = 0u; tileArgs[k * 4u + 1u] = 1u; tileArgs[k * 4u + 2u] = 1u; } } // tilesReset, without a step of its own
+  if (t == 0u) { for (var k = 0u; k < 8u; k++) { tileArgs[k * 4u] = 0u; tileArgs[k * 4u + 1u] = 1u; tileArgs[k * 4u + 2u] = 1u; } }
   bandTiles[t] = 1u << 20u; tiles[t] = 1u << 20u; if (all + t < arrayLength(&tiles)) { tiles[all + t] = 1u << 20u; }
-//#endif
 }
 //#kernel classify
 //#if GHOST
@@ -372,11 +369,6 @@ fn bodyFrac(fr0: vec3f, c: vec3i) -> vec3f {
       bandTiles[atomicAdd(&tileArgs[28], 1u)] = u32(t.x + TN.x * (t.y + TN.y * t.z)); return;
     }
   } } }
-}
-//#kernel tilesReset
-//#use tileArgs:rw
-@compute @workgroup_size(1) fn main() {
-  for (var l = 0u; l < 8u; l++) { tileArgs[l * 4u] = 0u; tileArgs[l * 4u + 1u] = 1u; tileArgs[l * 4u + 2u] = 1u; }
 }
 //#kernel gridUpdate
 //#use P:u gridA:r bandTiles:r flags:r gridS:r gridU:rw gridU0:rw

@@ -85,7 +85,7 @@ fn one(c: vec3i, g: vec3u) { // g: the cell within the group
 }
 //#else
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) l: u32) {
-  let at = fineCell(bandTiles[wid.x], wid.y, vec3u(0u)); load(at, l); let c = at + vec3i(lid); if (any(c >= FN)) { return; } one(c, lid);
+  let at = fineCell(bandTiles[wid.x], wid.y, vec3u(0u)); if (at.z >= FN.z) { return; } load(at, l); let c = at + vec3i(lid); if (any(c >= FN)) { return; } one(c, lid);
 }
 //#endif
 //#kernel blur
@@ -233,7 +233,7 @@ fn one(c: vec3i) {
 }
 //#kernel dropsEnd
 //#use DA:rw
-@compute @workgroup_size(1) fn main() { DA[0] = 48u; DA[1] = min(DA[1], u32(MAXW)); DA[2] = 0u; DA[3] = 0u; }
+@compute @workgroup_size(1) fn main() { DA[0] = 3u * SHOWN; DA[1] = min(DA[1], u32(MAXW)); DA[2] = 0u; DA[3] = 0u; }
 //#kernel mist
 //#if DROPS
 //#use mistA:r:u32 foamB:rw DA:rw out:w
@@ -243,7 +243,7 @@ fn one(c: vec3i) {
 // Droplets per coarse cell, for sunlight, reflections and refractions. Marks the bricks that rays must not skip.
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) {
 //#if DROPS
-  if (all(g == vec3u(0u))) { DA[0] = 48u; DA[1] = min(DA[1], u32(MAXW)); DA[2] = 0u; DA[3] = 0u; } // dropsEnd, without a step of its own
+  if (all(g == vec3u(0u))) { DA[0] = 3u * SHOWN; DA[1] = min(DA[1], u32(MAXW)); DA[2] = 0u; DA[3] = 0u; } // dropsEnd, without a step of its own
 //#endif
   let H = vec3u(N) / 2u; if (any(g >= H)) { return; } var v = 0u;
   for (var k = 0; k < 27; k++) { let o = vec3i(k % 3, (k / 3) % 3, k / 9) - 1; let n = clamp(vec3i(g) + o, vec3i(0), vec3i(H) - 1); v += mistA[u32(n.x + N.x / 2 * (n.y + N.y / 2 * n.z))] * u32((2 - abs(o.x)) * (2 - abs(o.y)) * (2 - abs(o.z))); }

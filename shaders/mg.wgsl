@@ -247,6 +247,9 @@ var<workgroup> w: array<f32, 256>;
   let n = tileArgs[0]; var s = 0.0; for (var k = l; k < n; k += 256u) { s += psum[k]; }
   w[l] = s; workgroupBarrier();
   for (var q = 128u; q > 0u; q >>= 1u) { if (l < q) { w[l] += w[l + q]; } workgroupBarrier(); }
+  //#if GATED
+  if (n == 0u) { return; } // this round is left out
+  //#endif
   if (l == 0u) {
     let t = w[0];
     //#if ALPHA
@@ -261,13 +264,13 @@ var<workgroup> w: array<f32, 256>;
   }
 }
 //#kernel gate
-//#use tileArgs:r S:rw gateArgs:rw gate:u
-// Dispatch sizes for one more step, or zeros once the error is small. S[0] S[2] is where the next step would start if the
-// error keeps falling as it did; per cell it does not depend on the size of the grid. S[4..5] extra steps, S[6..7] error before them.
-@compute @workgroup_size(1) fn main() {
-  let e = S[0] * min(S[2], 1.0) / max(f32(tileArgs[0]) * 256.0, 1.0); let k = u32(gate.d.y); if (gate.d.z > 0.0) { S[4u + k] = 0.0; S[6u + k] = e; }
-  let on = e > gate.d.x; if (on) { S[4u + k] += 1.0; }
-  for (var i = 0u; i < 32u; i++) { gateArgs[i] = select(tileArgs[i], 0u, !on && (i & 3u) == 0u); } gateArgs[32] = select(0u, 1u, on); gateArgs[33] = 1u; gateArgs[34] = 1u;
+//#use tileArgs:r S:rw gateArgs:rw gate:u tiles:r gateTiles:rw
+// Lists of tiles for one more round, or empty ones once the error is small. S[0] S[2] is where the next round would start if the
+// error keeps falling as it did; per cell it does not depend on the size of the grid. S[4..5] extra rounds, S[6..7] error before them.
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
+  let e = S[0] * min(S[2], 1.0) / max(f32(tileArgs[0]) * 256.0, 1.0); let on = e > gate.d.x;
+  if (g.x < arrayLength(&tiles)) { gateTiles[g.x] = select(1u << 20u, tiles[g.x], on); }
+  if (g.x == 0u) { let k = u32(gate.d.y); if (gate.d.z > 0.0) { S[4u + k] = 0.0; S[6u + k] = e; } if (on) { S[4u + k] += 1.0; } gateArgs[0] = select(0u, tileArgs[0], on); }
 }
 //#kernel axpy
 //#use L:u tiles:r S:r p:r:f32 Ap:r:f32 x:rw:f32 r:rw:f32

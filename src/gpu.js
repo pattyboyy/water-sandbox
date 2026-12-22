@@ -199,9 +199,9 @@ export class GPU {
   /** Phones: only `lanes` shaders are compiled at a time, because all at once needs more memory than a phone gives a page. */
   async lane() { if (this.busy >= this.lanes) await new Promise(r => this.queue.push(r)); else this.busy++; return () => { const next = this.queue.shift(); if (next) next(); else this.busy--; }; }
 
-  /** Compile every kernel in a file. `variant` adds boolean defines and suffixes the kernel names; `alias` gives a texture, or its name, to stand in for a per-pass one. */
+  /** Compile every kernel in a file. `variant` adds boolean defines ('A+B': two) and suffixes the kernel names; `alias` gives a texture, or its name, to stand in for a per-pass one. */
   async load(file, { variant = null, only = null, except = null, extra = {}, alias = null } = {}) {
-    const defs = { ...this.defs, SUBGROUPS: this.device.features.has('subgroups'), ...extra, ...(variant ? { [variant]: true } : {}) };
+    const defs = { ...this.defs, SUBGROUPS: this.device.features.has('subgroups'), ...extra, ...(variant ? Object.fromEntries(variant.split('+').map(v => [v, true])) : {}) };
     const text = await this.preprocess(file, defs);
     const [prelude, ...parts] = text.split(/^\s*\/\/#kernel\s+/m);
     const ns = file.replace('.wgsl', '');
@@ -261,7 +261,7 @@ export class GPU {
       run: (n, x, y = 1, z = 1, over) => { const k = get(n); pass.setPipeline(k.pipeline);
         pass.setBindGroup(0, this.bind(k, over)); pass.dispatchWorkgroups(x, y, z); },
       ind: (n, res, off, over) => { const k = get(n); pass.setPipeline(k.pipeline);
-        pass.setBindGroup(0, this.bind(k, over)); const full = res.full?.[off / 16]; // Safari runs a check of its own before every indirect dispatch: where the most is small, start that many
+        pass.setBindGroup(0, this.bind(k, over)); const full = res.full?.[off / 16]; // browsers run a check of their own before every indirect dispatch (35 us in Chrome, 4 for a direct one): where the most is known, start that many
         if (full) pass.dispatchWorkgroups(...full); else { pass.dispatchWorkgroupsIndirect(res.buf, off); this.indirect.set(n, [res, off]); } },
     });
     if (!held) pass.end();

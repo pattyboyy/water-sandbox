@@ -18,7 +18,13 @@ fn onto(q0: vec3f, k: f32) -> vec3f {
   var q = q0; let n = vec3f(f32(NX), f32(NY), f32(NZ)); if (any(q < vec3f(0.0)) || any(q > n)) { return q; }
   for (var i = 0; i < 2; i++) { let s = textureSampleLevel(cohT, smp, q / n, 0.0); let w = s.w / P.w0; if (w < 0.02) { break; } q += s.xyz / s.w * 0.5 * k * smoothstep(0.02, 0.2, w) * (1.0 - smoothstep(0.9, 1.3, w)); } return q; }
 struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) c: vec4f, @location(2) @interpolate(flat) d: vec4f, @location(3) @interpolate(flat) ax: vec4f, @location(4) @interpolate(flat) v: vec4f };
-fn corner(vi: u32) -> vec2f { return array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1))[vi % 6u]; }
+/// One triangle around the square that a drop may cover: half as many corners as two triangles, and corners are what drops cost. The rest is cut off in fs.
+fn corner(vi: u32) -> vec2f { return array<vec2f, 3>(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3))[vi % 3u]; }
+//#if HALF
+const LUMPS = 2u; const CHIP = 1.224; const LUMP = 0.492; const FINE = 3u; /* as in grid.wgsl */ // phones: 16 drops for a parcel, two of them large, and 3 for a piece of spray. That is as many per litre as on the smallest size for computers, for parcels that hold 2.4 times as much
+//#else
+const LUMPS = 1u; const LUMP = 0.62; const FINE = 1u;
+//#endif
 /// Light reaching a drop inside a cloud of drops: x sun visibility, y sky visibility, z local crowding.
 fn thick(q: vec3f) -> f32 { // extinction per cell, inside the tank
   if (any(q < vec3f(0.0)) || q.x > f32(NX) || q.y > f32(NY) || q.z > f32(NZ)) { return 0.0; } return textureSampleLevel(mistTex, smp, q / vec3f(f32(NX), f32(NY), f32(NZ)), 0.0).x * 0.0122; }
@@ -28,12 +34,18 @@ fn cloud(q: vec3f) -> vec3f {
   let L = V.sun.xyz; let U = vec3f(0.0, 1.0, 0.0); let ts = thick(q + L * 2.0) * 3.0 + thick(q + L * 6.0) * 5.0 + thick(q + L * 14.0) * 9.0 + thickO(q + L * 5.0) * 8.0 + thickO(q + L * 14.0) * 12.0 + thickO(q + L * 32.0) * 22.0;
   let tu = thick(q + U * 3.0) * 5.0 + thick(q + U * 10.0) * 9.0 + thickO(q + U * 8.0) * 12.0; return vec3f(exp(-ts * 0.8), 0.25 + 0.75 * exp(-tu * 0.7), 1.0 - exp(-(thick(q) + thickO(q)) * 14.0));
 }
-/// One of the eight drops shown for a free particle, which stands for h^3 / 8 of water: offset in cells and radius in metres.
+/// One of the drops shown for a free particle, which stands for h^3 / 8 of water: offset in cells and radius in metres.
 /// Where water flies in threads and clumps nearly all of it stays in one lump with specks around it. Between them it has been shattered:
 /// a few specks are drawn, and the rest is too fine to see one by one. Air tears apart whatever is too large for its speed (Weber number 12).
 fn piece(id: f32, k: u32, v: vec3f) -> vec4f {
   let u = u32(id * 16777215.0); seed = hash(u * 8u + 5u); let kind = rnd(); let whole = smoothstep(0.42, 0.78, 0.62 * smoothstep(0.3, 0.7, thrown(v, P.gravity.xyz, P.time)) + 0.38 * kind);
-  seed = hash(u * 8u + k + 77u); let a = rnd(); var d = mix(0.0009, 0.006, a * a * a) * sqrt(P.h / 0.0267); if (k == 0u) { d = P.h * 0.62 * pow(mix(0.05, 0.95, whole), 1.0 / 3.0); }
+  seed = hash(u * 8u + k + 77u); let a = rnd(); var d = mix(0.0009, 0.006, a * a * a)
+//#if HALF
+    * CHIP;
+//#else
+    * sqrt(P.h / 0.0267);
+//#endif
+  if (k < LUMPS) { d = P.h * LUMP * pow(mix(0.05, 0.95, whole), 1.0 / 3.0); }
   d = min(d, 0.72 / max(dot(v, v), 1.0)); let th = rnd() * 6.2831853; let z = rnd() * 2.0 - 1.0; let far = select(mix(0.2, 1.3, rnd()), 0.35 * rnd(), k == 0u);
   let o = vec3f(sqrt(1.0 - z * z) * vec2f(cos(th), sin(th)), z) * far + v / max(length(v), 0.1) * (rnd() - 0.5) * select(1.6, 0.0, k == 0u); return vec4f(o, d * 0.5);
 }
@@ -71,7 +83,7 @@ fn seen(p: vec2f, d: f32) -> f32 {
 @fragment fn fs(i: VO) -> @location(0) vec4f {
   // drops of more than a few millimetres are never round: they wobble between flat and long, with a lobe or two
   let id = floor(i.d.z / 4.0); let glass = i.d.z - 4.0 * id; let th = atan2(i.uv.y, i.uv.x); let bigd = smoothstep(1.2, 3.0, i.d.y); let ph = id * 2.399 + P.time * (9.0 + id * 0.6);
-  let wob = 1.0 - bigd * (0.17 + 0.17 * sin(2.0 * th + ph) * sin(ph * 0.7) + 0.06 * sin(3.0 * th + id)); let uv = i.uv / wob; let r2 = dot(uv, uv); if (abs(uv.y) >= 1.0) { discard; } let vis = seen(i.pos.xy, i.d.x); if (vis <= 0.0) { discard; }
+  let wob = 1.0 - bigd * (0.17 + 0.17 * sin(2.0 * th + ph) * sin(ph * 0.7) + 0.06 * sin(3.0 * th + id)); let uv = i.uv / wob; let r2 = dot(uv, uv); if (abs(uv.y) >= 1.0 || i.uv.x > 1.0 || i.uv.y > 1.0) { discard; } let vis = seen(i.pos.xy, i.d.x); if (vis <= 0.0) { discard; }
   let big = smoothstep(1.7, 3.8, i.d.y); 
   // Motion blur: the share of the shutter time for which the moving ball covers this pixel.
   let R = i.d.y; let L = i.v.w; let x = uv.x * (R + L * 0.5 + 0.5); let y = uv.y * R; let w = sqrt(max(R * R - y * y, 0.0));
@@ -89,12 +101,17 @@ fn seen(p: vec2f, d: f32) -> f32 {
 //#kernel draw
 //#use V:u P:u wpos:r wvel:r sprayIdx:r tDepth:t light:r skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> VO {
-  let i = sprayIdx[vi / 6u]; let q = wpos[i]; let v = wvel[i]; seed = hash(i); if (q.w <= 0.0) { var o: VO; o.pos = vec4f(9.0, 9.0, 0.0, 1.0); return o; }
-  return drop(onto(q.xyz, 0.8) * P.h, v.xyz, mix(0.0009, 0.0042, v.w * v.w * v.w) * lump(v.xyz), 0.85 * smoothstep(0.0, 0.3, q.w), 0.75, corner(vi));
+  let i = sprayIdx[vi / (3u * FINE)]; let q = wpos[i]; let v = wvel[i]; seed = hash(i); if (q.w <= 0.0) { var o: VO; o.pos = vec4f(9.0, 9.0, 0.0, 1.0); return o; }
+  var p = q.xyz; var u = v.w;
+//#if HALF
+  let k = vi / 3u % FINE; if (k > 0u) { seed = hash(i * 4u + k); let z = rnd() * 2.0 - 1.0; let th = rnd() * 6.2831853; p += vec3f(sqrt(1.0 - z * z) * vec2f(cos(th), sin(th)), z) * mix(0.2, 1.2, rnd()) + v.xyz / max(length(v.xyz), 0.1) * (rnd() - 0.5) * 1.6; u = rnd();
+    let e = vec2f(f32(NX), f32(NZ)) - 0.05; if (q.y < P.rim && all(q.xz > vec2f(0.0)) && all(q.xz < e + 0.05)) { p = vec3f(clamp(p.x, 0.05, e.x), p.y, clamp(p.z, 0.05, e.y)); } } // held by the glass
+//#endif
+  return drop(onto(p, 0.8) * P.h, v.xyz, mix(0.0009, 0.0042, u * u * u) * lump(v.xyz), 0.85 * smoothstep(0.0, 0.3, q.w), 0.75, corner(vi));
 }
 //#kernel drops
 //#use V:u P:u pos:r vel:r dropIdx:r tDepth:t light:r skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
-// Simulation particles that broke away from the bulk: each stands for h^3/8 of water, shown as four droplets.
+// Simulation particles that broke away from the bulk: each stands for h^3/8 of water, shown as eight droplets (phones: 16).
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
   let e = dropIdx[ii]; let i = e & 0xffffffu; let p = pos[i]; 
 //#if HALF
@@ -102,14 +119,14 @@ fn seen(p: vec2f, d: f32) -> f32 {
 //#else
   let v = vel[i].xyz;
 //#endif
-  let k = vi / 6u;
+  let k = vi / 3u;
   let c = piece(p.w, k, v); return drop(onto(p.xyz + c.xyz, 0.9) * P.h, v, c.w, f32(e >> 24u) / 255.0, 1.0, corner(vi));
 }
 //#kernel spill
 //#use V:u P:u outP:r outA:r tDepth:t light:r skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
 // The same droplets once they have left the tank; splashes off the ground are single small drops.
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
-  let i = min(ii, u32(MAXO) - 1u); let q = outP[i * 2u]; let v = outP[i * 2u + 1u]; let k = vi / 6u; if (ii >= u32(MAXO) || q.w <= 0.0 || (v.w < 0.5 && k > 0u) || (v.w > 0.5 && outA[i] < 0.02)) { var o: VO; o.pos = vec4f(9.0, 9.0, 0.0, 1.0); return o; }
+  let i = min(ii, u32(MAXO) - 1u); let q = outP[i * 2u]; let v = outP[i * 2u + 1u]; let k = vi / 3u; if (ii >= u32(MAXO) || q.w <= 0.0 || (v.w < 0.5 && k > 0u) || (v.w > 0.5 && outA[i] < 0.02)) { var o: VO; o.pos = vec4f(9.0, 9.0, 0.0, 1.0); return o; }
   let fresh = clamp(v.w - 1.0, 0.0, 1.0); let c = piece(fract(q.w), k, v.xyz);
   var d = drop(onto(q.xyz / P.h + c.xyz, 0.9) * P.h, v.xyz, c.w * select(1.0 + fresh * 1.5, 0.35 + v.w, v.w < 0.5), select(1.0, outA[i], v.w > 0.5), 1.0, corner(vi));
   // water that has just crossed the rim is still clear and takes the colour of the water below it
