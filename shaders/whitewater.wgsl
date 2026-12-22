@@ -7,8 +7,8 @@ const FN = vec3i(NX * 2, NY * 2, NZ * 2);
 //#use P:u CT:r pos:r vel:r aff:r phiTex:t smp:s wpos:rw wvel:rw WH:a
 fn ph(q: vec3f) -> f32 { return textureSampleLevel(phiTex, smp, vec3f(q.x, select(q.y, min(q.y, Nf.y - 4.0), P.open > 0u), q.z) / Nf, 0.0).x; }
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= CT[0]) { return; } let p = pos[i].xyz; if (p.x < 0.0) { return; }
-  let v = vel[i]; let sp2 = dot(v.xyz, v.xyz); let ek = smoothstep(P.foamE.x, P.foamE.y, 0.5 * sp2); if (ek <= 0.0) { return; }
+  let i = g.x; if (i >= CT[0]) { return; }
+  let v = speed(vel[i]); let sp2 = dot(v.xyz, v.xyz); let ek = smoothstep(P.foamE.x, P.foamE.y, 0.5 * sp2); if (ek <= 0.0) { return; } let p = pos[i].xyz; if (p.x < 0.0) { return; }
   let f = ph(p); if (f < -3.0) { return; }
   let q = aff[i]; let a = unpack2x16float(q.x); let b = unpack2x16float(q.y); let c = unpack2x16float(q.z); let d = unpack2x16float(q.w);
   let shear = sqrt(dot(a, a) + dot(b, b) + dot(c, c) + dot(d, d) + v.w * v.w) / P.h; // velocity gradient, 1/s

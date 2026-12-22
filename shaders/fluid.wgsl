@@ -8,7 +8,17 @@
   let i = g.x; if (i >= CT[0]) { return; }
   let p = pos[i].xyz;
   if (p.x < 0.0) { slot[i] = 0xffffffffu; return; }
+//#if ORDER
+  let c = idx(vec3i(p)); slot[i] = c | (atomicAdd(&cellCount[c], 1u) << 18u); // phones: the cell goes along, so that the next step need not read the place again
+//#else
   slot[i] = atomicAdd(&cellCount[idx(vec3i(p))], 1u);
+//#endif
+}
+//#kernel order
+//#use CT:r slot:r cellStart:r order:rw
+// Phones: parcels hardly move from one frame to the next, so most of the time only their order is written down (4 bytes each); every few frames `reorder` really moves them (48 bytes each).
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
+  let i = g.x; if (i >= CT[0]) { return; } let s = slot[i]; if (s == 0xffffffffu) { return; } order[cellStart[s & 0x3ffffu] + (s >> 18u)] = i;
 }
 //#kernel reduce256
 //#use src:r:u32 dst:rw:u32
@@ -34,7 +44,7 @@ var<workgroup> w: array<array<u32, 256>, 2>;
 }
 //#kernel scanTop
 //#use src:r:u32 dst:rw:u32 CT:rw WH:rw
-// Phones: the middle of the sort in one step. Up to 1024 blocks: where each one starts, and how many parcels there are in all (taken over by wipe@LIST).
+// Phones: the middle of the sort in one step. Up to 1024 blocks: where each one starts, and how many parcels there are in all (p2gTile@MOVED takes that over).
 // While at it, the counters for spray start over (whitewater.begin).
 var<workgroup> w: array<array<u32, 256>, 2>;
 @compute @workgroup_size(256) fn main(@builtin(local_invocation_index) l: u32) {
@@ -50,8 +60,12 @@ var<workgroup> w: array<array<u32, 256>, 2>;
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= CT[0]) { return; }
   let s = slot[i]; if (s == 0xffffffffu) { return; }
+//#if ORDER
+  let j = cellStart[s & 0x3ffffu] + (s >> 18u); pos2[j] = pos[i]; vel2[j] = vel[i]; aff2[j] = aff[i];
+//#else
   let p = pos[i]; let j = cellStart[idx(vec3i(p.xyz))] + s;
   pos2[j] = p; vel2[j] = vel[i]; aff2[j] = aff[i];
+//#endif
 }
 //#kernel sortEnd
 //#use CT:rw cellStart:r cellCount:r args:rw
@@ -86,7 +100,7 @@ var<workgroup> w: array<array<u32, 256>, 2>;
     for (var m = 0; m < 5; m++) { let f = 1.0 + 0.55 * f32(m); let c = vec3f(sin(f32(m) * 2.4 + s0), cos(f32(m) * 2.4 + s0), 0.55 + 0.3 * sin(f32(m) * 4.1 + s0)); let e = cross(c, vec3f(sin(f32(m) * 5.1), cos(f32(m) * 3.3), sin(f32(m) * 1.9 + 1.0))); let w = sin(dot(q, c) * f + f32(m) * 1.3 + s0) / f; turb += (t * e.x + b * e.y + d * e.z) * w; }
     turb *= E.vel.w * E.sway;
   }
-  pos[i] = vec4f(p, rnd()); vel[i] = vec4f(E.vel.xyz + turb, 0.0); aff[i] = vec4u(0u);
+  pos[i] = vec4f(p, rnd()); vel[i] = kept(vec4f(E.vel.xyz + turb, 0.0)); aff[i] = vec4u(0u);
 }
 //#kernel emitEnd
 //#use E:u CT:rw args:rw
@@ -110,7 +124,7 @@ var<workgroup> w: array<array<u32, 256>, 2>;
     }
     if (!hit) { continue; }
     let i = atomicAdd(&CT[0], 1u); if (i >= u32(MAXP)) { return; }
-    pos[i] = vec4f(p, rnd()); vel[i] = vec4f(v, 0.0); aff[i] = vec4u(0u);
+    pos[i] = vec4f(p, rnd()); vel[i] = kept(vec4f(v, 0.0)); aff[i] = vec4u(0u);
   }
 }
 //#kernel fillEnd
@@ -136,13 +150,20 @@ fn face(p: vec3f, a: u32, v: f32, C: vec3f) {
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= CT[0]) { return; }
   let p = pos[i].xyz; if (p.x < 0.0) { return; }
-  let v = vel[i]; let q = aff[i];
+  let v = speed(vel[i]); let q = aff[i];
   let a = unpack2x16float(q.x); let b = unpack2x16float(q.y); let c = unpack2x16float(q.z); let d = unpack2x16float(q.w);
   face(p, 0u, v.x, vec3f(a, b.x)); face(p, 1u, v.y, vec3f(b.y, c)); face(p, 2u, v.z, vec3f(d, v.w));
   atomicAdd(&gridA[idx(vec3i(p)) * 8u + 7u], 1);
 }
 //#kernel p2gTile
+//#if MOVED
+//#use pos:r vel:r aff:r cellStart:r cellCount:r:u32 gridA:a CT:rw args:rw
+//#else
 //#use pos:r vel:r aff:r cellStart:r cellCount:r:u32 gridA:a
+//#endif
+//#if ORDER
+//#use order:r
+//#endif
 // Tile-local scatter: freshly sorted particles of one 8x8x4 tile accumulate in fast workgroup memory
 // (10x10x6 nodes) and only the totals touch the global grid. ~40x fewer global atomics.
 // Particles of a tile form 32 contiguous rows; handing them out round-robin keeps crowded cells cheap.
@@ -159,6 +180,9 @@ fn face(p: vec3f, a: u32, v: f32, C: vec3f, base: vec3i) {
 }
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
   let base = vec3i(wid) * TILE; let c = vec3i(g);
+//#if MOVED
+  if (all(g == vec3u(0u))) { CT[0] = CT[1]; args[0] = (CT[1] + 255u) / 256u; } // phones: `reorder` left out what is gone (scanTop counted the rest)
+//#endif
   if (inb(c)) {
     let i = idx(c); let n = cellCount[i]; if (n > 0u) { atomicStore(&gridA[i * 8u + 7u], i32(n)); }
     if ((l & 7u) == 0u) { let e = i + 7u; rowS[l >> 3u] = cellStart[i]; rowP[(l >> 3u) + 1u] = cellStart[e] + cellCount[e] - cellStart[i]; }
@@ -169,7 +193,12 @@ fn face(p: vec3f, a: u32, v: f32, C: vec3f, base: vec3i) {
   var r = 0u;
   for (var j = l; j < total; j += 256u) {
     while (j >= rowP[r + 1u]) { r++; }
-    let i = rowS[r] + j - rowP[r]; let p = pos[i].xyz; let v = vel[i]; let q = aff[i];
+//#if ORDER
+    let i = order[rowS[r] + j - rowP[r]];
+//#else
+    let i = rowS[r] + j - rowP[r];
+//#endif
+    let p = pos[i].xyz; let v = speed(vel[i]); let q = aff[i];
     let a = unpack2x16float(q.x); let b = unpack2x16float(q.y); let e = unpack2x16float(q.z); let d = unpack2x16float(q.w);
     face(p, 0u, v.x, vec3f(a, b.x), base); face(p, 1u, v.y, vec3f(b.y, e), base); face(p, 2u, v.z, vec3f(d, v.w), base);
   }
@@ -181,12 +210,20 @@ fn face(p: vec3f, a: u32, v: f32, C: vec3f, base: vec3i) {
 }
 //#kernel p2gRho
 //#use CT:r pos:r gridA:a
+//#if ORDER
+//#use order:r
+//#endif
 // Density and number of parcels per cell. They have moved since they were sorted, but 256 in a row still lie close together: each group adds up its own share
 // in fast memory over the box they fill, and only the totals touch the shared grid. Where the water is torn and the box gets too large, parcels write there directly.
 const ROOM = 1536u;
 var<workgroup> far: array<atomic<i32>, 6>; var<workgroup> sumR: array<atomic<i32>, ROOM>; var<workgroup> sumN: array<atomic<i32>, ROOM>;
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
-  let i = g.x; var p = vec3f(-1.0); if (i < CT[0]) { p = pos[i].xyz; } let live = p.x >= 0.0; let q = p - 0.5; let b = floor(q); let f = q - b; let bi = vec3i(b);
+//#if ORDER
+  var p = vec3f(-1.0); if (g.x < CT[1]) { p = pos[order[g.x]].xyz; }
+//#else
+  let i = g.x; var p = vec3f(-1.0); if (i < CT[0]) { p = pos[i].xyz; }
+//#endif
+  let live = p.x >= 0.0; let q = p - 0.5; let b = floor(q); let f = q - b; let bi = vec3i(b);
   if (live) { for (var a = 0u; a < 3u; a++) { atomicMax(&far[a], 4096 - bi[a]); atomicMax(&far[a + 3u], 4096 + bi[a] + 2); } }
   workgroupBarrier();
   let lo = 4096 - vec3i(atomicLoad(&far[0]), atomicLoad(&far[1]), atomicLoad(&far[2])); let sz = vec3i(atomicLoad(&far[3]), atomicLoad(&far[4]), atomicLoad(&far[5])) - 4096 - lo; let n3 = vec3u(max(sz, vec3i(0))); let near = n3.x * n3.y <= ROOM && n3.x * n3.y * n3.z <= ROOM;
@@ -207,7 +244,7 @@ var<workgroup> far: array<atomic<i32>, 6>; var<workgroup> sumR: array<atomic<i32
 // ============================== grid setup ================================================
 //#kernel wipe
 //#if LIST
-//#use z:rw:f32 p:rw:f32 idiag:rw tiles:rw bandTiles:rw tileArgs:rw CT:rw args:rw
+//#use z:rw:f32 p:rw:f32 idiag:rw tiles:rw bandTiles:rw tileArgs:rw
 //#else
 //#use z:rw:f32 p:rw:f32 idiag:rw
 //#endif
@@ -217,7 +254,7 @@ var<workgroup> far: array<atomic<i32>, 6>; var<workgroup> sumR: array<atomic<i32
 //#if LIST
   // Phones start one group per place in the lists, not per tile (fluid.js, `full`): a place that stays empty names a tile far outside, where every shader stops.
   let t = w.x + u32(TN.x) * (w.y + u32(TN.y) * w.z); let all = u32(TN.x * TN.y * TN.z); if (l != 0u) { return; }
-  if (t == 0u) { for (var k = 0u; k < 8u; k++) { tileArgs[k * 4u] = 0u; tileArgs[k * 4u + 1u] = 1u; tileArgs[k * 4u + 2u] = 1u; } CT[0] = CT[1]; args[0] = (CT[1] + 255u) / 256u; args[1] = 1u; args[2] = 1u; } // tilesReset and sortEnd, without a step of their own
+  if (t == 0u) { for (var k = 0u; k < 8u; k++) { tileArgs[k * 4u] = 0u; tileArgs[k * 4u + 1u] = 1u; tileArgs[k * 4u + 2u] = 1u; } } // tilesReset, without a step of its own
   bandTiles[t] = 1u << 20u; tiles[t] = 1u << 20u; if (all + t < arrayLength(&tiles)) { tiles[all + t] = 1u << 20u; }
 //#endif
 }
@@ -495,14 +532,23 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
   gridU[i] = vec4f(u, bitcast<f32>(ok));
 }
 //#kernel extrapolate
+//#if SHIFT
+//#use bandTiles:r src:r:vec4f difT:w
+// Phones, last round of the volume correction: straight into a picture, for shift@TEX.
+//#else
 //#use bandTiles:r src:r:vec4f dst:rw:vec4f
+//#endif
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
   let c = tileBase(bandTiles[wid.x]) + vec3i(lid); if (!inb(c)) { return; }
   let i = idx(c); let s = src[i]; var ok = bitcast<u32>(s.w);
   //#if LATER
   if ((ok & 0x207u) == 7u) { return; } // known for longer than one round: the round before last left it in dst
   //#endif
+  //#if SHIFT
+  if ((ok & 7u) == 7u) { textureStore(difT, c, vec4f(s.xyz, 0.0)); return; }
+  //#else
   if ((ok & 7u) == 7u) { dst[i] = vec4f(s.xyz, bitcast<f32>(ok & 0x1ffu)); return; }
+  //#endif
   var acc = vec3f(0.0); var w = vec3f(0.0); let st = vec3u(1u, u32(NX), u32(NX * NY));
   for (var a = 0; a < 3; a++) {
     if (c[a] > 0) { let q = src[i - st[a]]; let m = vec3f((vec3u(bitcast<u32>(q.w)) >> vec3u(0u, 1u, 2u)) & vec3u(1u)); acc += q.xyz * m; w += m; }
@@ -517,8 +563,12 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
     //#endif
     else { u[a] = 0.0; }
   }
+  //#if SHIFT
+  textureStore(difT, c, vec4f(u, 0.0));
+  //#else
   if ((ok & 7u) == 7u) { ok |= 0x200u; } // new in this round
   dst[i] = vec4f(u, bitcast<f32>(ok & 0x3c7u));
+  //#endif
 }
 //#kernel constrain
 //#use P:u bandTiles:r flags:r solidTex:t smp:s gridU:rw
@@ -557,6 +607,7 @@ fn look(t: texture_3d<f32>, p: vec3f, a: u32) -> vec3f {
 //#else
 //#use P:u CT:u:vec4u pos:rw vel:rw aff:rw gridU:r gridU0:r bodies:u outP:rw OH:a solidTex:t cohT:t smp:s
 //#endif
+fn leaves(q: vec3f) -> bool { return q.y > Nf.y - 6.5 || (q.y > P.rim - 1.0 && min(min(q.x, Nf.x - q.x), min(q.z, Nf.z - q.z)) < 2.5); }
 struct Smp { v: f32, g: vec3f, v0: f32, wet: f32 };
 fn comp(p: vec3f, a: u32) -> Smp { // value, gradient (per cell) and pre-force value of one component
   var g = p - 0.5; g[a] = p[a]; let b = floor(g); let f = g - b; let bi = vec3i(b); var s: Smp;
@@ -599,12 +650,12 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
   //#else
   let old = vec3f(sx.v0, sy.v0, sz.v0);
   //#endif
-  var v = pic + P.flip * (vel[i].xyz - old);
+  let was = speed(vel[i]).xyz; var v = pic + P.flip * (was - old);
   // Water that left the bulk (no pressure on the faces around it) is ballistic: averaging it on the grid would make
   // droplets drag each other along and slowly pump energy into them.
   var free = 0.0; if (P.ghost > 0u) { free = 1.0 - smoothstep(0.0, 0.35, (sx.wet + sy.wet + sz.wet) / 3.0); }
   if (P.tool.w > 0.0) { let pa = p - P.tool.xyz; let t = clamp(dot(pa, P.toolDir.xyz), -P.toolDir.w, P.toolDir.w); if (length(pa - P.toolDir.xyz * t) < P.tool.w) { free = 0.0; } }
-  var fly = vel[i].xyz + P.gravity.xyz * P.dt;
+  var fly = was + P.gravity.xyz * P.dt;
   if (free > 0.0 && P.cohere.x > 0.0) {
     // Surface tension of thin water in the air: every parcel is drawn to the middle of the water around it, and loses speed as
     // it runs together (only then: holding back water that moves apart would let a falling stream drag more over an edge, see tools/weir.mjs). That is what makes a sheet gather into a web of threads, and the threads into drops. The pull stops where the water is as dense as the bulk.
@@ -613,7 +664,7 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
   }
   v = mix(v, fly, free);
   let sp = length(v); if (sp > P.vmax) { v *= P.vmax / sp; }
-  if (((i + P.frame) & 7u) == 0u) { let hit = distance(v, vel[i].xyz + P.gravity.xyz * P.dt); if (hit > 0.5) { atomicAdd(&OH[16u + part(p)], u32(min(hit * hit, 60.0) * 8.0)); } } // for sound.js: water that is stopped hard, one parcel in eight
+  if (((i + P.frame) & 7u) == 0u) { let hit = distance(v, was + P.gravity.xyz * P.dt); if (hit > 0.5) { atomicAdd(&OH[16u + part(p)], u32(min(hit * hit, 60.0) * 8.0)); } } // for sound.js: water that is stopped hard, one parcel in eight
   // midpoint (RK2) advection through the projected, divergence-free field
   let k = P.dt / P.h; let mid = clamp(p + 0.5 * k * pic, vec3f(0.01), Nf - 0.01);
   p += k * mix(velAt(mid, pic), v, free);
@@ -644,17 +695,19 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
     if (all(abs(p - P.sink.xyz) < P.sinkExt.xyz)) { pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return; }
   }
   //#if TEX
-  { // for fluid.js, watch: is it at the open top or the rim, or will it be in a tenth of a second?
-    let f = p + v * 0.1 / P.h; let a = min(min(p.x, Nf.x - p.x), min(p.z, Nf.z - p.z)); let b = min(min(f.x, Nf.x - f.x), min(f.z, Nf.z - f.z));
-    if (max(p.y, f.y) > Nf.y - 6.5 || (p.y > P.rim - 1.0 && a < 2.5) || (f.y > P.rim - 1.0 && b < 2.5)) { if (atomicLoad(&OH[8]) == 0u) { atomicStore(&OH[8], 1u); } }
-  }
+  // For fluid.js, watch: 2 = it is at the open top or the rim or will be in a tenth of a second, 1 = in three tenths.
+  let r = v / P.h; if (max(p.y, p.y + r.y * 0.3) > P.rim - 1.0) { let e = select(select(0u, 1u, leaves(p + r * 0.3) || leaves(p + r * 0.2)), 2u, leaves(p) || leaves(p + r * 0.1)); if (e > atomicLoad(&OH[8])) { atomicMax(&OH[8], e); } }
   //#endif
   let ap = (1.0 - P.affDamp) * (1.0 - free);
-  pos[i] = vec4f(p, p0.w); vel[i] = vec4f(v, sz.g.z * ap);
+  pos[i] = vec4f(p, p0.w); vel[i] = kept(vec4f(v, sz.g.z * ap));
   aff[i] = vec4u(pack2x16float(sx.g.xy * ap), pack2x16float(vec2f(sx.g.z, sy.g.x) * ap), pack2x16float(sy.g.yz * ap), pack2x16float(sz.g.xy * ap));
 }
 //#kernel shift
+//#if TEX
+//#use P:u CT:r pos:rw difT:t gridA:r solidTex:t smp:s
+//#else
 //#use P:u CT:r pos:rw gridU:r gridA:r solidTex:t smp:s
+//#endif
 fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).x; }
 // Applies the density-projection displacement to positions only (adds no kinetic energy).
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
@@ -662,12 +715,16 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
   let p0 = pos[i]; if (p0.x < 0.0) { return; }
   var d: vec3f;
   for (var a = 0u; a < 3u; a++) {
+//#if TEX
+    var q = p0.xyz; q[a] += 0.5; d[a] = textureSampleLevel(difT, smp, q / Nf, 0.0)[a] * select(1.0, 1.0 - clamp(p0[a] - f32(N[a] - 1), 0.0, 1.0), a == 1u || p0.y - 0.5 < P.rim); // see g2p@TEX
+//#else
     var q = p0.xyz - 0.5; q[a] = p0[a]; let b = floor(q); let f = q - b; let bi = vec3i(b); var s = 0.0;
     for (var k = 0u; k < 8u; k++) {
       let o = vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); let n = bi + vec3i(o); if (n[a] >= N[a] && (a == 1u || f32(n.y) < P.rim)) { continue; }
       let w = mix(1.0 - f, f, vec3f(o)); s += w.x * w.y * w.z * gridU[idx(clamp(n, vec3i(0), N - 1))][a];
     }
     d[a] = s;
+//#endif
   }
   let l = length(d); if (l > 0.4) { d *= 0.4 / l; }
   var p = clamp(p0.xyz + d, vec3f(0.02), Nf - 0.02);
@@ -688,7 +745,7 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x;
   if (i < CT[0] && pos[i].x >= 0.0) {
-    let v = length(vel[i].xyz); atomicMax(&stat[0], u32(v * 1000.0));
+    let v = length(speed(vel[i]).xyz); atomicMax(&stat[0], u32(v * 1000.0));
     atomicAdd(&stat[1], u32(min(0.5 * v * v, 4000.0) * 8.0)); atomicAdd(&stat[2], u32(pos[i].y * 4.0));
   }
 }

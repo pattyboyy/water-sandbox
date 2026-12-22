@@ -96,7 +96,13 @@ fn seen(p: vec2f, d: f32) -> f32 {
 //#use V:u P:u pos:r vel:r dropIdx:r tDepth:t light:r skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
 // Simulation particles that broke away from the bulk: each stands for h^3/8 of water, shown as four droplets.
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
-  let e = dropIdx[ii]; let i = e & 0xffffffu; let p = pos[i]; let v = vel[i].xyz; let k = vi / 6u;
+  let e = dropIdx[ii]; let i = e & 0xffffffu; let p = pos[i]; 
+//#if HALF
+  let v = vec3f(unpack2x16float(vel[i].x), unpack2x16float(vel[i].y).x);
+//#else
+  let v = vel[i].xyz;
+//#endif
+  let k = vi / 6u;
   let c = piece(p.w, k, v); return drop(onto(p.xyz + c.xyz, 0.9) * P.h, v, c.w, f32(e >> 24u) / 255.0, 1.0, corner(vi));
 }
 //#kernel spill

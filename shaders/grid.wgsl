@@ -13,6 +13,15 @@ fn inb(c: vec3i) -> bool { return all(c >= vec3i(0)) && all(c < N); }
 fn tileBase(t: u32) -> vec3i {
   let i = i32(t); return vec3i(i % TN.x, (i / TN.x) % TN.y, i / (TN.x * TN.y)) * TILE;
 }
+// Parcel speed with a ninth of the gradient in w. Phones keep it in 8 bytes instead of 16, as exact as the gradients next to it: their memory is slow.
+//#if HALF
+fn speed(q: vec2u) -> vec4f { return vec4f(unpack2x16float(q.x), unpack2x16float(q.y)); }
+// Many graphics chips cut off the digits that do not fit. Every speed would shrink a little in every step, 2 % of the energy each second: so round first.
+fn kept(v: vec4f) -> vec2u { let r = bitcast<vec4f>((bitcast<vec4u>(v) + 0x1000u) & vec4u(0xffffe000u)); return vec2u(pack2x16float(r.xy), pack2x16float(r.zw)); }
+//#else
+fn speed(v: vec4f) -> vec4f { return v; }
+fn kept(v: vec4f) -> vec4f { return v; }
+//#endif
 fn frac3(f: u32) -> vec3f { return unpack4x8unorm(f).xyz; }
 fn isFluid(f: u32) -> bool { return ((f >> 24u) & FLUID) != 0u; }
 

@@ -40,7 +40,7 @@ fn deposit(xz: vec2f) {} // phones show a dry floor
       if (!big) { return; }
       p = clamp(p, vec3f(0.004), L - 0.004);
       if (G < L.y - P.h || textureSampleLevel(phiTex, smp, vec3f(p.x, top, p.z) / L, 0.0).x > -0.5) {
-        let j = atomicAdd(&CT[0], 1u); if (j < u32(MAXP)) { pos[j] = vec4f(p / P.h, fract(q.w)); vel[j] = vec4f(v, 0.0); aff[j] = vec4u(0u); } return;
+        let j = atomicAdd(&CT[0], 1u); if (j < u32(MAXP)) { pos[j] = vec4f(p / P.h, fract(q.w)); vel[j] = kept(vec4f(v, 0.0)); aff[j] = vec4u(0u); } return;
       }
       // brimful: run over the nearest edge
       let d = vec4f(p.x, L.x - p.x, p.z, L.z - p.z); let m = min(min(d.x, d.y), min(d.z, d.w)); let s = 0.25 + 0.3 * rnd(); p.y = L.y + 0.004; v = vec3f(0.0);

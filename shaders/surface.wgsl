@@ -224,7 +224,7 @@ fn one(c: vec3i) {
 // Lists particles too isolated to form a surface; the renderer splits each into a few refracting droplets.
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= CT[0]) { return; } let p = pos[i].xyz; if (p.x < 0.0) { return; }
-  let e = textureSampleLevel(phiT, smp, p / Nf, 0.0).x; let w = textureSampleLevel(src, smp, p / Nf, 0.0).w; let hug = smoothstep(0.4, 0.9, w);
+  let e = textureSampleLevel(phiT, smp, p / Nf, 0.0).x; if (e <= 0.15) { return; } /* well inside: nothing below could change that */ let w = textureSampleLevel(src, smp, p / Nf, 0.0).w; let hug = smoothstep(0.4, 0.9, w);
   let a = smoothstep(mix(0.15, 0.5, hug), mix(0.7, 1.2, hug), e) * max(1.0 - smoothstep(1.0, 1.8, w), smoothstep(0.9, 1.4, e)); if (a < 0.02) { return; } // outside the drawn surface; what only just sticks out of a thick stream belongs to it
   if (P.hasSolid > 0u && textureSampleLevel(solidTex, smp, p / Nf, 0.0).x < 1.1) { return; } for (var k = 0u; k < P.nBodies; k++) { let m = p * P.h; if (distance(m, bodies[k].pos.xyz) < bodies[k].he.w + P.h && bodySdf(bodies[k], m) < 1.1 * P.h) { return; } } // part of the film on a surface
   let x = p * 0.5 - 0.5; let b = floor(x); let f = x - b;
