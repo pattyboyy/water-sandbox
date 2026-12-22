@@ -86,9 +86,10 @@ fn ph(q: vec3f) -> f32 { return textureSampleLevel(phiTex, smp, vec3f(q.x, selec
 }
 //#kernel resolve
 //#use foamA:r:u32 foamB:a out:w
-@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let c = vec3i(g); if (any(c >= FN)) { return; } let v = foamA[u32(c.x + FN.x * (c.y + FN.y * c.z))]; textureStore(out, g, vec4f(f32(v) / 256.0, 0.0, 0.0, 0.0));
-  if (v > 3u) { let b = c / 8; let B = FN / 8; atomicOr(&foamB[u32(b.x + B.x * (b.y + B.y * b.z))], 1u); }
+var<workgroup> some: atomic<u32>;
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: u32) {
+  let c = vec3i(g); if (all(c < FN)) { let v = foamA[u32(c.x + FN.x * (c.y + FN.y * c.z))]; textureStore(out, g, vec4f(f32(v) / 256.0, 0.0, 0.0, 0.0)); if (v > 3u) { atomicStore(&some, 1u); } }
+  workgroupBarrier(); if (l == 0u && atomicLoad(&some) > 0u) { let b = vec3i(wid) / vec3i(1, 1, 2); let B = FN / 8; atomicOr(&foamB[u32(b.x + B.x * (b.y + B.y * b.z))], 1u); }
 }
 
 //#kernel lace

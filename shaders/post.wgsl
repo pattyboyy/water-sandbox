@@ -42,18 +42,27 @@ const NARROW = 0.0; const SLACK = 1.25; const MISFIT = 0.0; const SMOOTH = 0.0;
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
   let os = vec2f(textureDimensions(out)); if (any(vec2f(g.xy) >= os)) { return; } let uv = (vec2f(g.xy) + 0.5) / os; let is = V.res.xy; // the traced part of the buffer
   let sp = uv * is - V.jit.xy; let ip = vec2i(floor(sp)); var m1 = vec3f(0.0); var m2 = vec3f(0.0); var cur = vec3f(0.0); var ws = 0.0; var wn = 0.0; var near = 1e9; var wmax = 0.0;
+  //#if COARSE
+  let layers = 0.0; let sharp = 2.3; // lite.wgsl does not say what lies behind the surface
+  //#else
   var layers = 0.0; for (var k = 0; k < 5; k++) { layers += 0.2 * step(textureLoad(srcT, clamp(ip + vec2i(k / 3, k % 3 - 1) * vec2i(k % 2 * 2 - 1, 1), vec2i(0), vec2i(is) - 1), 0).y, -0.5); } let sharp = mix(2.3, 0.75, layers); // softer where several layers of water leave dotted lines
+  //#endif
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
     let q = clamp(ip + vec2i(x, y), vec2i(0), vec2i(is) - 1); let c = enc(textureLoad(src, q, 0).rgb); near = min(near, textureLoad(srcT, q, 0).x);
     let d = vec2f(ip + vec2i(x, y)) + 0.5 - sp; let w = exp(-dot(d, d) * sharp); cur += c * w; ws += w; wmax = max(wmax, w); let wq = exp(-dot(d, d) * NARROW); m1 += c * wq; m2 += c * c * wq; wn += wq;
   } }
   cur /= ws; m1 /= wn; var sd = sqrt(max(m2 / wn - m1 * m1, vec3f(0.0)));
   let nd = (uv * 2.0 - 1.0) * vec2f(1.0, -1.0); let wp = V.eye.xyz + normalize(V.fwd.xyz + V.right.xyz * nd.x + V.up.xyz * nd.y) * near;
+  //#if COARSE
+  if (near > 9e3 && all(m2 == vec3f(0.0))) { let p = V.prevVP * vec4f(wp, 1.0); if (all(textureSampleLevel(hist, smp, p.xy / p.w * vec2f(0.5, -0.5) + 0.5, 0.0).rgb == vec3f(0.0))) { textureStore(out, g.xy, vec4f(0.0, 0.0, 0.0, 1.0)); return; } } // black, and black before: half of an upright screen
+  var mv = moved(wp); let bh = 0u;
+  //#else
   var mv = moved(wp); var bh = u32(abs(textureLoad(srcT, clamp(ip, vec2i(0), vec2i(is) - 1), 0).y)); if (bh == 1u) { bh = 0u; } if (bh > 1u && bh < 256u) { mv = vec4f(0.0, -f32(bh - 2u) / 200.0 * V.simDt, 0.0, 0.0); bh = 0u; } /* a drop on the glass goes its own way, whatever moves behind it */
+  //#endif
   // A floating object carries its own pixels along. Without this its edges and colours started over in every frame and showed the coarse grid of the traced picture.
   let rim = 0.006 + 2.2 * V.pix * near * os.y / is.y; // the nearest point comes from up to a pixel and a half beside this one
-  for (var k = 0u; k < V.nBodies; k++) { let b = bodies[k]; if (distance(wp, b.pos.xyz) > b.he.w + rim) { continue; } if (bodySdf(b, wp) < rim) { mv = vec4f(bodyVel(b, wp) * V.simDt, 0.0); bh = 0u; break; } }
-  if (bh > 0u && mv.w < 1.3) { let m2 = moved((vec3f(vec3u(bh, bh >> 8u, bh >> 16u) & vec3u(255u)) - 0.5) / 254.0 * V.L.xyz); if (m2.w > mv.w) { mv = m2; } } // seen through calm water or against the glass
+  var hits = false; for (var k = 0u; k < V.nBodies; k++) { let b = bodies[k]; if (distance(wp, b.pos.xyz) > b.he.w + rim) { continue; } if (bodySdf(b, wp) < rim) { mv = vec4f(bodyVel(b, wp) * V.simDt, 0.0); hits = true; break; } }
+  if (bh > 0u && !hits && mv.w < 1.3) { let m2 = moved((vec3f(vec3u(bh, bh >> 8u, bh >> 16u) & vec3u(255u)) - 0.5) / 254.0 * V.L.xyz); if (m2.w > mv.w) { mv = m2; } } // seen through calm water or against the glass
   // Fast water smears along its way while the shutter is open, for as long as the drops do (0.006 s at normal speed).
   if (mv.w > 0.5) {
     let mb = (onScreen(wp + mv.xyz * 0.18) - onScreen(wp - mv.xyz * 0.18)) * is * max(layers, smoothstep(1.2, 2.4, mv.w)); /* slower clear water shows the floor, which stands still */ let len = length(mb); let st = mb * min(1.0, V.mblur * is.y / max(len, 1e-3));

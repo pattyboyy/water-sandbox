@@ -78,8 +78,10 @@ fn deposit(xz: vec2f) {} // phones show a dry floor
 }
 //#kernel cloudMap
 //#use P:u cloudA:r:u32 cloudV:r cloudOut:w
-@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) {
-  var v = 0u; var air = 0; var cnt = 0; for (var k = 0; k < 27; k++) { let o = vec3i(k % 3, (k / 3) % 3, k / 9) - 1; let n = clamp(vec3i(g) + o, vec3i(0), vec3i(95, 63, 63)); let c = cloudV[(n.x + 96 * (n.y + 64 * n.z)) * 4 + 3]; air += c & 0xffff; cnt += c >> 16u; v += cloudA[u32(n.x + 96 * (n.y + 64 * n.z))] * u32((2 - abs(o.x)) * (2 - abs(o.y)) * (2 - abs(o.z))) / 4u; }
+var<workgroup> hood: array<vec2u, 600>; // the cells of this group and one more on every side
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) l: u32) {
+  for (var k = l; k < 600u; k += 256u) { let n = clamp(vec3i(wid * vec3u(8u, 8u, 4u) + vec3u(k % 10u, (k / 10u) % 10u, k / 100u)) - 1, vec3i(0), vec3i(95, 63, 63)); let i = n.x + 96 * (n.y + 64 * n.z); hood[k] = vec2u(cloudA[u32(i)], bitcast<u32>(cloudV[i * 4 + 3])); } workgroupBarrier();
+  var v = 0u; var air = 0; var cnt = 0; for (var k = 0; k < 27; k++) { let o = vec3i(k % 3, (k / 3) % 3, k / 9) - 1; let q = vec3i(lid) + 1 + o; let e = hood[q.x + 10 * (q.y + 10 * q.z)]; let c = bitcast<i32>(e.y); air += c & 0xffff; cnt += c >> 16u; v += e.x * u32((2 - abs(o.x)) * (2 - abs(o.y)) * (2 - abs(o.z))) / 4u; }
   if (P.h < 0.0) { v = u32(ext().x); }
   textureStore(cloudOut, g, vec4f(f32(v) / 4096.0, f32(air) / (15.0 * f32(max(cnt, 1))), 0.0, 0.0));
 }

@@ -118,10 +118,10 @@ fn sharp(uv: vec2f) -> vec2f { // Catmull-Rom, so that threads a few millimetres
   // Neither eye nor camera sees moving foam frozen: what passes a spot while the shutter is open (Fl.shut seconds) is averaged, which draws it out along the current.
   let way = textureSampleLevel(topTex, smp, uv, 0.0).xy * Fl.shut; var o = vec4f(0.0);
   if (q0.r < 0.01 && textureSampleLevel(foamQA, smp, uv - way * 0.4 / L, 0.0).r < 0.01 && textureSampleLevel(foamQA, smp, uv + way * 0.4 / L, 0.0).r < 0.01) { textureStore(foamMap, g.xy, vec4f(0.0)); return; }
-  let R = rag(uv * L, L, flowA); let mean = textureSampleLevel(laceTex, smpL, vec2f(0.5), 8.0).xy; let far = length(way); let h = select(select(2, 1, far < 0.008), 0, far < 0.002); let part = 1.0 / f32(2 * h + 1); // one, three or five looks, about 3 mm apart
+  let fine = max(log2(L.x / f32(textureDimensions(foamMap).x) / LACE * 1024.0) - 1.5, 0.0); let R = rag(uv * L, L, flowA); let mean = textureSampleLevel(laceTex, smpL, vec2f(0.5), 8.0).xy; let far = length(way); let h = select(select(2, 1, far < 0.008), 0, far < 0.002); let part = 1.0 / f32(2 * h + 1); // one, three or five looks, about 3 mm apart
   for (var k = -h; k <= h; k++) {
     let m = way * f32(k) * part; let q = textureSampleLevel(foamQA, smp, uv + m / L, 0.0); if (q.r < 0.01) { continue; }
-    let x = uv * L + m; var n = -mean; if (R.w.x > 0.0) { n += textureSampleLevel(laceTex, smpL, (x - R.a) / LACE, 0.0).xy * R.w.x; } if (R.w.y > 0.0) { n += textureSampleLevel(laceTex, smpL, (x - R.b) / LACE, 0.0).xy * R.w.y; } if (R.w.z > 0.0) { n += textureSampleLevel(laceTex, smpL, (x - R.c) / LACE, 0.0).xy * R.w.z; }
+    let x = uv * L + m; var n = -mean; if (R.w.x > 0.0) { n += textureSampleLevel(laceTex, smpL, (x - R.a) / LACE, fine).xy * R.w.x; } if (R.w.y > 0.0) { n += textureSampleLevel(laceTex, smpL, (x - R.b) / LACE, fine).xy * R.w.y; } if (R.w.z > 0.0) { n += textureSampleLevel(laceTex, smpL, (x - R.c) / LACE, fine).xy * R.w.z; }
     n = clamp(mean + R.k * n, vec2f(0.0), vec2f(1.0));
     // A spot is either under a bubble or it is not: a thinning film opens hole by hole instead of turning into a veil.
     let hole = 0.04 + Fl.holes * (0.45 * n.x + 0.6 * (1.0 - n.y)); let edge = mix(0.3, 1.25, q.b); let raft = smoothstep(-0.09 * edge, 0.19 * edge, q.r - hole) * (0.40 + 0.58 * (1.0 - exp(-1.3 * q.r))) * mix(0.72 + 0.28 * n.y, 1.0, 0.6 * smoothstep(0.8, 2.5, q.r));

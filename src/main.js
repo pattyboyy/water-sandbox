@@ -7,13 +7,14 @@ const retry = () => {
   setTimeout(() => location.reload(), 800); return true;
 };
 let baseLook;
-app.load = id => { const s = SCENES[id] ?? SCENES.dam, r = app.renderer; app.sceneId = SCENES[id] ? id : 'dam'; app.fluid.loadScene(structuredClone(s)); Object.assign(r.camera, structuredClone(s.camera)); r.camera.dist *= narrow(innerWidth / innerHeight);
+app.load = id => { const s = SCENES[id] ?? SCENES.dam, r = app.renderer; app.sceneId = SCENES[id] ? id : 'dam'; app.fluid.loadScene(structuredClone(s)); Object.assign(r.camera, structuredClone(s.camera)); r.camera.dist *= narrow(shape = aspect());
   if (s.look || app.sceneLook) { for (const k of ['cloud', 'sunEl', 'turb', 'sunAz']) r.look[k] = s.look?.[k] ?? baseLook[k]; r.skyDirty = true; } app.sceneLook = !!s.look; r.reset = true; app.onScene?.(app.sceneId); };
 app.draw = () => { const e = app.gpu.device.createCommandEncoder(); app.renderer.render(e); const done = app.gpu.prof.end(e); app.gpu.device.queue.submit([e.finish()]); return done?.(); };
 app.tick = dt => { app.pre?.(); app.gpu.prof.begin(); if (!app.paused) app.fluid.step(dt); const d = app.draw(); app.sound?.frame(); return d; };
 /** Deterministic stepping for the test harness. */
 app.advance = async (n, dt = 1 / 60, drawEvery = 1) => { for (let i = 0; i < n; i++) { app.pre?.(); app.gpu.prof.begin(); app.fluid.step(dt); if (i % drawEvery === 0 || i > n - 14) await app.draw(); if (i % 4 === 3) await app.gpu.device.queue.onSubmittedWorkDone(); } await app.gpu.device.queue.onSubmittedWorkDone(); };
-const size = () => { const k = Math.min(devicePixelRatio, app.fluid?.small ? 1.5 : 2); return [innerWidth * k, innerHeight * k]; };
+const size = () => { const k = Math.min(devicePixelRatio, app.fluid?.small ? 1.5 : 2); return [(canvas.clientWidth || innerWidth) * k, (canvas.clientHeight || innerHeight) * k]; };
+function aspect() { const [w, h] = size(); return w / h; }
 /** The browser and what it offers, for a report. */
 const about = g => `\n\n${navigator.userAgent}\nformats: ${g.compact ? 'compact' : 'wide'}\nlimits (device/adapter): ${['maxStorageBuffersPerShaderStage', 'maxStorageBuffersInFragmentStage', 'maxStorageBuffersInVertexStage', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage', 'maxUniformBuffersPerShaderStage', 'maxBindingsPerBindGroup', 'maxComputeWorkgroupStorageSize', 'maxComputeInvocationsPerWorkgroup', 'maxBufferSize'].map(k => `${k.slice(3)} ${g.device.limits[k]}/${g.adapter.limits[k]}`).join(', ')}\nfeatures: ${[...g.device.features].join(' ')}\nlanguage: ${[...(navigator.gpu.wgslLanguageFeatures ?? [])].join(' ')}`;
 app.about = () => about(app.gpu); app.copyReport = async (text, button) => { try { await navigator.clipboard.writeText(text); button.textContent = 'Copied'; } catch { button.textContent = 'Please take a screenshot'; } };
@@ -57,4 +58,6 @@ function adapt() {
   const budget = pace.budget = Math.max(pace.every * 1000 / pace.hz * 0.85, (all - px) / 0.72), want = Math.min(o.maxScale, Math.max(o.minScale, o.scale * Math.sqrt(Math.max(0.05, (budget - all + px) / px)))), k = want / o.scale;
   if (k < 0.96 || k > 1.05 || (k > 1.001 && want === o.maxScale)) { r.setScale(o.scale + Math.max(-0.12, Math.min(0.05, want - o.scale))); pace.wait = 24; }
 }
-addEventListener('resize', () => app.renderer?.resize(...size()));
+/** A turned phone also changes how far away the camera has to stand (see narrow). */
+let shape = aspect(); const fit = () => { const r = app.renderer, [w, h] = size(), a = w / h; if (!r || ((w | 0) === r.w && (h | 0) === r.h)) return; r.camera.dist *= narrow(a) / narrow(shape); shape = a; r.resize(w, h); };
+addEventListener('resize', () => { fit(); setTimeout(fit, 350); }); // iPhones report the new size a little late
