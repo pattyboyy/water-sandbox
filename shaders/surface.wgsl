@@ -235,9 +235,16 @@ fn one(c: vec3i) {
 //#use DA:rw
 @compute @workgroup_size(1) fn main() { DA[0] = 48u; DA[1] = min(DA[1], u32(MAXW)); DA[2] = 0u; DA[3] = 0u; }
 //#kernel mist
+//#if DROPS
+//#use mistA:r:u32 foamB:rw DA:rw out:w
+//#else
 //#use mistA:r:u32 foamB:rw out:w
+//#endif
 // Droplets per coarse cell, for sunlight, reflections and refractions. Marks the bricks that rays must not skip.
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) {
+//#if DROPS
+  if (all(g == vec3u(0u))) { DA[0] = 48u; DA[1] = min(DA[1], u32(MAXW)); DA[2] = 0u; DA[3] = 0u; } // dropsEnd, without a step of its own
+//#endif
   let H = vec3u(N) / 2u; if (any(g >= H)) { return; } var v = 0u;
   for (var k = 0; k < 27; k++) { let o = vec3i(k % 3, (k / 3) % 3, k / 9) - 1; let n = clamp(vec3i(g) + o, vec3i(0), vec3i(H) - 1); v += mistA[u32(n.x + N.x / 2 * (n.y + N.y / 2 * n.z))] * u32((2 - abs(o.x)) * (2 - abs(o.y)) * (2 - abs(o.z))); }
   v /= 64u; textureStore(out, g, vec4f(f32(v) / 256.0, 0.0, 0.0, 0.0)); if (v > 6u) { foamB[bidx(vec3i(g) / 2)] = 1u; }

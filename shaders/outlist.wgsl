@@ -19,6 +19,13 @@ fn brick(q: vec3f) -> i32 { let b = vec3i(floor(q / 8.0)) + QOb; if (any(b < vec
 //#kernel both
 //#use OH:r QA:r outArgs:rw
 @compute @workgroup_size(1) fn main() { outArgs[4] = (min(OH[5], u32(MAXO)) + min(QA[0], u32(MAXE)) + 255u) / 256u; outArgs[5] = 1u; outArgs[6] = 1u; outArgs[7] = OH[8]; }
+//#kernel rest
+//#use P:u OH:rw outArgs:rw outBox:rw
+// Phones, while no water is outside or near the rim: only keep an eye on it (fluid.js, watch), and say that there is nothing to see out there.
+@compute @workgroup_size(1) fn main() {
+  outArgs[4] = (min(OH[5], u32(MAXO)) + 255u) / 256u; outArgs[5] = 1u; outArgs[6] = 1u; outArgs[7] = OH[8]; OH[8] = 0u;
+  outBox[0] = vec4f(0.0); outBox[1] = vec4f(0.0, 0.0, 0.0, (Nf.y - select(0.0, 4.0, P.open > 0u)) * P.h);
+}
 //#kernel tally
 //#use P:u OH:r outP:r edgeP:r QA:r QC:a
 fn item(i: u32) -> vec4f { // drops in flight, then tank water that stands above the handover height; w < 0: skip

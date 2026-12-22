@@ -63,6 +63,18 @@ fn uAt(c: vec3i) -> vec3f { let q = clamp(c, vec3i(0), N - 1); let a = gridU[idx
   let c = vec3i(i32(g.x), y0, i32(g.y)); let u = uAt(c); let b = max(c - vec3i(0, 1, 0), vec3i(0)); let dx = uAt(b + vec3i(1, 0, 0)) - uAt(b - vec3i(1, 0, 0)); let dz = uAt(b + vec3i(0, 0, 1)) - uAt(b - vec3i(0, 0, 1)); let dy = uAt(b) - uAt(b - vec3i(0, 2, 0));
   textureStore(topTex, g.xy, vec4f(u.xz, (f32(y0) + 0.5 + clamp(-f0, 0.0, 1.0)) * P.h, sqrt(dot(dx, dx) + dot(dy, dy) + dot(dz, dz)) / (2.0 * P.h)));
 }
+//#kernel shrink4
+//#use foamIn:t map1:w map2:w map3:w map4:w
+// Phones: all four at once. A group sees 16 by 16 texels of the map and hands its own results on.
+var<workgroup> ws: array<vec4f, 64>;
+fn mean(v: array<vec4f, 4>) -> vec4f { var s = vec4f(0.0); var w = 0.0; for (var k = 0; k < 4; k++) { let a = v[k].b + 1e-5 * f32(v[k].g > 0.0); s += vec4f(v[k].r, v[k].g * a, v[k].b, v[k].a); w += a; } return vec4f(s.r * 0.25, s.g / max(w, 1e-9), s.b * 0.25, s.a * 0.25); }
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  let p = vec2i(g.xy) * 2; let l = lid.xy; let i = l.x + 8u * l.y;
+  let a = mean(array<vec4f, 4>(textureLoad(foamIn, p, 0), textureLoad(foamIn, p + vec2i(1, 0), 0), textureLoad(foamIn, p + vec2i(0, 1), 0), textureLoad(foamIn, p + vec2i(1, 1), 0))); textureStore(map1, g.xy, a); ws[i] = a; workgroupBarrier();
+  if (all((l & vec2u(1u)) == vec2u(0u))) { let b = mean(array<vec4f, 4>(ws[i], ws[i + 1u], ws[i + 8u], ws[i + 9u])); textureStore(map2, g.xy / 2u, b); ws[i] = b; } workgroupBarrier();
+  if (all((l & vec2u(3u)) == vec2u(0u))) { let b = mean(array<vec4f, 4>(ws[i], ws[i + 2u], ws[i + 16u], ws[i + 18u])); textureStore(map3, g.xy / 4u, b); ws[i] = b; } workgroupBarrier();
+  if (i == 0u) { textureStore(map4, g.xy / 8u, mean(array<vec4f, 4>(ws[0], ws[4], ws[32], ws[36]))); }
+}
 //#kernel shrink
 //#use foamIn:t foamMap:w
 // Smaller copies of the finished map for foam that is far away. The height counts only where there is foam.

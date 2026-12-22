@@ -249,8 +249,13 @@ export class GPU {
   }
 
   // ---- encoding --------------------------------------------------------------------------
+  /** Phones: every pass costs time to open and close, so what follows without a break shares one. While the speed report runs each step has its own again, to be timed. */
+  join(enc, label, fn) {
+    if (!this.fewer || this.prof.detail) return fn();
+    this.held = enc.beginComputePass({ label, timestampWrites: this.prof.slot(label) }); try { fn(); } finally { this.held.end(); this.held = null; }
+  }
   compute(enc, label, fn) {
-    const pass = enc.beginComputePass({ label, timestampWrites: this.prof.slot(label) });
+    const held = this.held, pass = held ?? enc.beginComputePass({ label, timestampWrites: this.prof.slot(label) });
     const get = n => { const k = this.kernels[n]; if (!k) throw new Error('kernel ' + n); return k; };
     fn({
       run: (n, x, y = 1, z = 1, over) => { const k = get(n); pass.setPipeline(k.pipeline);
@@ -259,7 +264,7 @@ export class GPU {
         pass.setBindGroup(0, this.bind(k, over)); const full = res.full?.[off / 16]; // Safari runs a check of its own before every indirect dispatch: where the most is small, start that many
         if (full) pass.dispatchWorkgroups(...full); else { pass.dispatchWorkgroupsIndirect(res.buf, off); this.indirect.set(n, [res, off]); } },
     });
-    pass.end();
+    if (!held) pass.end();
   }
 
   async read(res, off = 0, size = res.size, Type = Float32Array) {

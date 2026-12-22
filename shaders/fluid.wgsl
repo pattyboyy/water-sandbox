@@ -32,6 +32,19 @@ var<workgroup> w: array<array<u32, 256>, 2>;
   }
   if (g.x < arrayLength(&dst)) { dst[g.x] = w[a][l] + carry[wid.x]; }
 }
+//#kernel scanTop
+//#use src:r:u32 dst:rw:u32 CT:rw WH:rw
+// Phones: the middle of the sort in one step. Up to 1024 blocks: where each one starts, and how many parcels there are in all (taken over by wipe@LIST).
+// While at it, the counters for spray start over (whitewater.begin).
+var<workgroup> w: array<array<u32, 256>, 2>;
+@compute @workgroup_size(256) fn main(@builtin(local_invocation_index) l: u32) {
+  let n = arrayLength(&src); var v = vec4u(0u); for (var k = 0u; k < 4u; k++) { let i = l * 4u + k; if (i < n) { v[k] = src[i]; } }
+  w[0][l] = v.x + v.y + v.z + v.w; workgroupBarrier(); var a = 0u;
+  for (var s = 1u; s < 256u; s <<= 1u) { var t = w[a][l]; if (l >= s) { t += w[a][l - s]; } w[1u - a][l] = t; workgroupBarrier(); a = 1u - a; }
+  var at = 0u; if (l > 0u) { at = w[a][l - 1u]; }
+  for (var k = 0u; k < 4u; k++) { let i = l * 4u + k; if (i < n) { dst[i] = at; } at += v[k]; }
+  if (l == 255u) { CT[1] = at; WH[4] = 0u; WH[5] = 1u; WH[6] = 0u; WH[7] = 0u; WH[8] = 6u; WH[9] = 0u; WH[10] = 0u; WH[11] = 0u; }
+}
 //#kernel reorder
 //#use CT:u:vec4u pos:r vel:r aff:r slot:r cellStart:r pos2:rw vel2:rw aff2:rw
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
@@ -194,7 +207,7 @@ var<workgroup> far: array<atomic<i32>, 6>; var<workgroup> sumR: array<atomic<i32
 // ============================== grid setup ================================================
 //#kernel wipe
 //#if LIST
-//#use z:rw:f32 p:rw:f32 idiag:rw tiles:rw bandTiles:rw
+//#use z:rw:f32 p:rw:f32 idiag:rw tiles:rw bandTiles:rw tileArgs:rw CT:rw args:rw
 //#else
 //#use z:rw:f32 p:rw:f32 idiag:rw
 //#endif
@@ -204,6 +217,7 @@ var<workgroup> far: array<atomic<i32>, 6>; var<workgroup> sumR: array<atomic<i32
 //#if LIST
   // Phones start one group per place in the lists, not per tile (fluid.js, `full`): a place that stays empty names a tile far outside, where every shader stops.
   let t = w.x + u32(TN.x) * (w.y + u32(TN.y) * w.z); let all = u32(TN.x * TN.y * TN.z); if (l != 0u) { return; }
+  if (t == 0u) { for (var k = 0u; k < 8u; k++) { tileArgs[k * 4u] = 0u; tileArgs[k * 4u + 1u] = 1u; tileArgs[k * 4u + 2u] = 1u; } CT[0] = CT[1]; args[0] = (CT[1] + 255u) / 256u; args[1] = 1u; args[2] = 1u; } // tilesReset and sortEnd, without a step of their own
   bandTiles[t] = 1u << 20u; tiles[t] = 1u << 20u; if (all + t < arrayLength(&tiles)) { tiles[all + t] = 1u << 20u; }
 //#endif
 }

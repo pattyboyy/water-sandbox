@@ -1,6 +1,12 @@
 fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 //#kernel taa
 //#use V:u bodies:u src:t srcT:t hist:t smp:s out:w gridU0:r cloudV:r
+//#if BOTH
+//#use out2:w
+fn put(p: vec2u, c: vec4f) { textureStore(out, p, c); textureStore(out2, p, c); } // phones: also the picture that the spray is drawn on, instead of copying it over
+//#else
+fn put(p: vec2u, c: vec4f) { textureStore(out, p, c); }
+//#endif
 //#include sdf.wgsl
 // Temporal antialiasing and upsampling with variance clipping in a tone-compressed space.
 fn enc(c: vec3f) -> vec3f { let k = c / (1.0 + lum(c)); return vec3f(0.25 * k.r + 0.5 * k.g + 0.25 * k.b, 0.5 * k.r - 0.5 * k.b, -0.25 * k.r + 0.5 * k.g - 0.25 * k.b); }
@@ -54,7 +60,7 @@ const NARROW = 0.0; const SLACK = 1.25; const MISFIT = 0.0; const SMOOTH = 0.0;
   cur /= ws; m1 /= wn; var sd = sqrt(max(m2 / wn - m1 * m1, vec3f(0.0)));
   let nd = (uv * 2.0 - 1.0) * vec2f(1.0, -1.0); let wp = V.eye.xyz + normalize(V.fwd.xyz + V.right.xyz * nd.x + V.up.xyz * nd.y) * near;
   //#if COARSE
-  if (near > 9e3 && all(m2 == vec3f(0.0))) { let p = V.prevVP * vec4f(wp, 1.0); if (all(textureSampleLevel(hist, smp, p.xy / p.w * vec2f(0.5, -0.5) + 0.5, 0.0).rgb == vec3f(0.0))) { textureStore(out, g.xy, vec4f(0.0, 0.0, 0.0, 1.0)); return; } } // black, and black before: half of an upright screen
+  if (near > 9e3 && all(m2 == vec3f(0.0))) { let p = V.prevVP * vec4f(wp, 1.0); if (all(textureSampleLevel(hist, smp, p.xy / p.w * vec2f(0.5, -0.5) + 0.5, 0.0).rgb == vec3f(0.0))) { put(g.xy, vec4f(0.0, 0.0, 0.0, 1.0)); return; } } // black, and black before: half of an upright screen
   var mv = moved(wp); let bh = 0u;
   //#else
   var mv = moved(wp); var bh = u32(abs(textureLoad(srcT, clamp(ip, vec2i(0), vec2i(is) - 1), 0).y)); if (bh == 1u) { bh = 0u; } if (bh > 1u && bh < 256u) { mv = vec4f(0.0, -f32(bh - 2u) / 200.0 * V.simDt, 0.0, 0.0); bh = 0u; } /* a drop on the glass goes its own way, whatever moves behind it */
@@ -80,7 +86,7 @@ const NARROW = 0.0; const SLACK = 1.25; const MISFIT = 0.0; const SMOOTH = 0.0;
     // ripples on fast water look new in every frame: blending with the past would only wash them out
     let al = clamp(max(max(V.taa * mix(0.6, 1.4, wmax), 0.6 * smoothstep(0.7, 2.4, mv.w)), MISFIT * smoothstep(0.8, 2.0, k)), 0.02, 1.0); o = mix(h, mix(cur, m1, SMOOTH * smoothstep(0.1, 0.4, al)), al);
   }
-  textureStore(out, g.xy, vec4f(dec(o), 1.0));
+  put(g.xy, vec4f(dec(o), 1.0));
 }
 //#kernel filter
 //#use V:u src:t prev:t out:w
