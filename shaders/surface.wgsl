@@ -19,10 +19,47 @@ fn fineCell(tile: u32, sub: u32, lid: vec3u) -> vec3i {
   let c = min(vec3i(q), FN - 1); let o = vec3u(clamp((q - vec3f(c)) * 64.0, vec3f(0.0), vec3f(63.0))); let j = fidx(c) * 2u;
   atomicAdd(&binA[j], 0x1000000u | (o.y << 12u) | o.x); atomicAdd(&binA[j + 1u], o.z);
 }
+//#kernel look
+//#use binA:r blkSeen:rw
+// Phones, first half: what lies in each block of 4 x 4 x 4 cells? Bit 8: any water. Bits 0 to 7: an eighth of the block with a gap, that is a cell-sized window with fewer than two parcels.
+var<workgroup> cnt: array<u32, 729>; var<workgroup> gaps: atomic<u32>; var<workgroup> some: atomic<u32>;
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: u32) {
+  let b = vec3i(wid); for (var k = l; k < 729u; k += 256u) { let o = vec3u(k % 9u, (k / 9u) % 9u, k / 81u); let n = binA[fidx(min(b * 8 + vec3i(o), FN - 1)) * 2u] >> 24u; cnt[k] = n; if (n > 0u && all(o < vec3u(8u))) { atomicStore(&some, 1u); } }
+  if (workgroupUniformLoad(&some) == 0u) { if (l == 0u) { blkSeen[bidx(b)] = 255u; } return; } var m = 0u;
+  for (var k = l; k < 512u; k += 256u) {
+    let c = vec3u(k & 7u, (k >> 3u) & 7u, k >> 6u); let j = c.x + 9u * (c.y + 9u * c.z);
+    if (cnt[j] + cnt[j + 1u] + cnt[j + 9u] + cnt[j + 10u] + cnt[j + 81u] + cnt[j + 82u] + cnt[j + 90u] + cnt[j + 91u] < 2u) { m |= 1u << ((c.x >> 2u) | ((c.y >> 2u) << 1u) | ((c.z >> 2u) << 2u)); }
+  }
+  if (m != 0u) { atomicOr(&gaps, m); } workgroupBarrier(); if (l == 0u) { blkSeen[bidx(b)] = atomicLoad(&gaps) | 256u; }
+}
+//#kernel kind
+//#use P:u blkSeen:r blkKind:rw sA:w sB:w phiTex:w phiTmp:w
+// Second half: 1 near the surface, the only blocks the kernels below work on; 2 air with no water within four cells; 3 water without a gap within two cells.
+// Air and deep water look the same everywhere, so they are filled in once, when a block becomes one of them.
+var<workgroup> fill: u32;
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) l: u32) {
+  let b = vec3i(wid);
+  if (l == 0u) {
+    var near = false; var deep = f32(b.y + 1) * 4.0 <= P.rim - 1.0 && b.y + 1 < BN.y; // the lip at the open edge is shaped cell by cell
+    for (var k = 0; k < 27; k++) {
+      let o = vec3i(k % 3, (k / 3) % 3, k / 9) - 1; let n = b + o; if (any(n < vec3i(0)) || any(n >= BN)) { continue; } let v = blkSeen[bidx(n)]; near = near || v > 255u;
+      let m = select(select(255u, 0xaau, o.x < 0), 0x55u, o.x > 0) & select(select(255u, 0xccu, o.y < 0), 0x33u, o.y > 0) & select(select(255u, 0xf0u, o.z < 0), 0x0fu, o.z > 0); /* the eighths that touch this block */ if ((v & m) != 0u) { deep = false; }
+    }
+    let now = select(select(2u, 1u, near), 3u, deep); let i = bidx(b); if (now != blkKind[i]) { blkKind[i] = now; fill = now; }
+  }
+  let f = workgroupUniformLoad(&fill); if (f < 2u) { return; }
+  for (var k = 0u; k < 2u; k++) {
+    let c = b * 8 + vec3i(lid + vec3u(0u, 0u, 4u * k)); let s = vec4f(0.0, 0.0, 0.0, select(0.0, P.w0, f == 3u)); let d = vec4f(select(2.5, (0.62 - 1.0) * 2.6, f == 3u), 0.0, 0.0, 0.0); // as in phi, for water of the usual density
+    textureStore(sA, c, s); textureStore(sB, c, s); textureStore(phiTex, c, d); textureStore(phiTmp, c, d);
+  }
+}
 //#kernel gather
+//#if BLOCKS
+//#use blkKind:r binA:r out:w
+//#else
 //#use bandTiles:r binA:r out:w
-@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
-  let c = fineCell(bandTiles[wid.x], wid.y, lid); if (any(c >= FN)) { return; }
+//#endif
+fn one(c: vec3i) {
   var W = 0.0; var M = vec3f(0.0);
   for (var k = 0; k < 27; k++) {
     let o = vec3i(k % 3, (k / 3) % 3, k / 9) - 1; let n = c + o; let m = clamp(n, vec3i(0), FN - 1);
@@ -34,10 +71,22 @@ fn fineCell(tile: u32, sub: u32, lid: vec3u) -> vec3i {
   }
   textureStore(out, c, vec4f(M, W));
 }
-//#kernel blur
-//#use bandTiles:r src:t axis:u out:w
+//#if BLOCKS
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
-  let c = fineCell(bandTiles[wid.x], wid.y, lid); if (any(c >= FN)) { return; }
+  let b = vec3i(wid); if (blkKind[bidx(b)] != 1u) { return; } for (var k = 0; k < 8; k += 4) { one(b * 8 + vec3i(lid) + vec3i(0, 0, k)); } // a whole block per group
+}
+//#else
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  let c = fineCell(bandTiles[wid.x], wid.y, lid); if (any(c >= FN)) { return; } one(c);
+}
+//#endif
+//#kernel blur
+//#if BLOCKS
+//#use blkKind:r src:t axis:u out:w
+//#else
+//#use bandTiles:r src:t axis:u out:w
+//#endif
+fn one(c: vec3i) {
   let e = axis.d.xyz; let ef = vec3f(e); var s = textureLoad(src, c, 0) * 2.0;
   for (var k = -1; k <= 1; k += 2) {
     let n = c + e * k; let m = clamp(n, vec3i(0), FN - 1); var q = textureLoad(src, m, 0);
@@ -46,11 +95,24 @@ fn fineCell(tile: u32, sub: u32, lid: vec3u) -> vec3i {
   }
   textureStore(out, c, s * 0.25);
 }
+//#if BLOCKS
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  let b = vec3i(wid); if (blkKind[bidx(b)] != 1u) { return; } for (var k = 0; k < 8; k += 4) { one(b * 8 + vec3i(lid) + vec3i(0, 0, k)); } // a whole block per group
+}
+//#else
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  let c = fineCell(bandTiles[wid.x], wid.y, lid); if (any(c >= FN)) { return; } one(c);
+}
+//#endif
 //#kernel phiClear
 //#use phiTex:w phiTmp:w
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) { textureStore(phiTex, g, vec4f(2.5, 0.0, 0.0, 0.0)); textureStore(phiTmp, g, vec4f(2.5, 0.0, 0.0, 0.0)); }
 //#kernel phi
+//#if BLOCKS
+//#use P:u blkKind:r src:t solidTex:t smp:s bodies:u outIdx:r phiQi:r out:w
+//#else
 //#use P:u bandTiles:r src:t solidTex:t smp:s bodies:u outIdx:r phiQi:r out:w
+//#endif
 fn outside(q: vec3i) -> f32 { // the surface just outside, from outer.wgsl
   let g = q + vec3i(QF, QG, QF) * 8; let b = g >> vec3u(3u); if (any(b < vec3i(0)) || any(b >= vec3i(QX, QY, QZ))) { return 2.5; } let s = outIdx[u32(b.x + QX * (b.y + QY * b.z))] & 0xffffu; if (s == 0u) { return 2.5; }
   let l = g & vec3i(7); return phiQi[(s - 1u) * 512u + u32(l.x + 8 * (l.y + 8 * l.z))];
@@ -98,8 +160,7 @@ fn lies(d: f32, sd: f32, q: vec3f, n: vec3f) -> f32 {
   let low = 1.3 * w[0] + 1.1 * w[1]; let m = low + w[2] + w[3] + w[4]; let on = smoothstep(0.25, 0.5, low / (m + 1e-3)) * (1.0 - smoothstep(1.5, 3.2, m)); // the first samples miss the part of the kernel that lies in the surface
   return mix(d, min(sd - 0.75 * max(m - 0.22, -1.0) * (0.45 + 0.35 * min(m, 1.6)), 2.5), on); // thin water has run off further than particles can: it drains with the cube of its thickness
 }
-@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
-  let c = fineCell(bandTiles[wid.x], wid.y, lid); if (any(c >= FN)) { return; }
+fn one(c: vec3i) {
   let s = textureLoad(src, c, 0); var d = 2.5; let q = vec3f(c) + 0.5;
   if (s.w > 1e-3) {
     let bulk = smoothstep(0.5, 1.1, s.w); // stray particles are drawn as droplets instead (kernel drops)
@@ -127,6 +188,15 @@ fn lies(d: f32, sd: f32, q: vec3f, n: vec3f) -> f32 {
   }
   textureStore(out, c, vec4f(d, 0.0, 0.0, 0.0));
 }
+//#if BLOCKS
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  let b = vec3i(wid); if (blkKind[bidx(b)] != 1u) { return; } for (var k = 0; k < 8; k += 4) { one(b * 8 + vec3i(lid) + vec3i(0, 0, k)); } // a whole block per group
+}
+//#else
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  let c = fineCell(bandTiles[wid.x], wid.y, lid); if (any(c >= FN)) { return; } one(c);
+}
+//#endif
 //#kernel drops
 //#use CT:r P:u bodies:u solidTex:t pos:r src:t phiT:t smp:s dropIdx:rw DA:a mistA:a
 // Lists particles too isolated to form a surface; the renderer splits each into a few refracting droplets.
@@ -151,10 +221,13 @@ fn lies(d: f32, sd: f32, q: vec3f, n: vec3f) -> f32 {
   v /= 64u; textureStore(out, g, vec4f(f32(v) / 256.0, 0.0, 0.0, 0.0)); if (v > 6u) { foamB[bidx(vec3i(g) / 2)] = 1u; }
 }
 //#kernel smooth
+//#if BLOCKS
+//#use blkKind:r src:t out:w
+//#else
 //#use bandTiles:r src:t out:w
+//#endif
 // Curvature flow on the bulk surface: removes particle-scale bumps, leaves small drops alone.
-@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
-  let c = fineCell(bandTiles[wid.x], wid.y, lid); if (any(c >= FN)) { return; }
+fn one(c: vec3i) {
   let p = textureLoad(src, c, 0).x; if (p > 2.4 || p < -1.6) { textureStore(out, c, vec4f(p)); return; }
   var s = 0.0; var lo = 9.0;
   for (var k = 0; k < 27; k++) {
@@ -163,10 +236,26 @@ fn lies(d: f32, sd: f32, q: vec3f, n: vec3f) -> f32 {
   }
   s /= 64.0; textureStore(out, c, vec4f(mix(p, s, smoothstep(-0.35, -0.85, lo)), 0.0, 0.0, 0.0));
 }
+//#if BLOCKS
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  let b = vec3i(wid); if (blkKind[bidx(b)] != 1u) { return; } for (var k = 0; k < 8; k += 4) { one(b * 8 + vec3i(lid) + vec3i(0, 0, k)); } // a whole block per group
+}
+//#else
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  let c = fineCell(bandTiles[wid.x], wid.y, lid); if (any(c >= FN)) { return; } one(c);
+}
+//#endif
 //#kernel bricks
+//#if BLOCKS
+//#use src:t foamB:r blkKind:r bricksA:rw
+//#else
 //#use src:t foamB:r bricksA:rw
+//#endif
 @compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) g: vec3u) {
   let b = vec3i(g); if (any(b >= BN)) { return; } var lo = 9.0; var hi = -9.0;
+//#if BLOCKS
+  let kd = blkKind[bidx(b)]; if (kd > 1u) { bricksA[bidx(b)] = select(15u, 15u << 8u, kd == 3u) | (select(15u, 0u, foamB[bidx(b)] != 0u) << 16u); return; }
+//#endif
   for (var z = -1; z <= 8; z++) { for (var y = -1; y <= 8; y++) { for (var x = -1; x <= 8; x++) {
     let p = textureLoad(src, clamp(b * 8 + vec3i(x, y, z), vec3i(0), FN - 1), 0).x; lo = min(lo, p); hi = max(hi, p);
   } } }

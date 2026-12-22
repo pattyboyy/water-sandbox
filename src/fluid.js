@@ -46,7 +46,7 @@ export class Fluid {
       ['prs', 'f32', C], ['psi', 'f32', C], ['pr', 'f32', C], ['pz', 'f32', C], ['pp', 'f32', C], ['pAp', 'f32', C],
       ['S', 'f32', 8], ['gateArgs', 'u32', 36, B], ['stat', 'u32', 8], ['bodies', 'Body', MAX_BODIES, GPUBufferUsage.UNIFORM], ['bodies0', 'Body', MAX_BODIES], ['bodyAcc', 'i32', MAX_BODIES * 8],
       ['binA', 'u32', C * 16], ['surfArgs', 'u32', 4, B], ['wpos', 'vec4f', this.maxW], ['wvel', 'vec4f', this.maxW], ['WH', 'u32', 32, B], ['sprayIdx', 'u32', this.maxW], ['foamIdx', 'u32', this.maxW], ['dropIdx', 'u32', this.maxW], ['DA', 'u32', 4, B], ['mistA', 'u32', C / 8], ['outP', 'vec4f', this.maxO * 2], ['outP2', 'vec4f', this.maxO * 2], /* position and velocity in turn */ ['OH', 'u32', 24, B], ['outA', 'f32', this.maxO], ['edgeP', 'vec4f', this.maxE], ['QA', 'u32', 16, B], ['QB', 'u32', 8], ['QC', 'u32', this.nQ], ['outIdx', 'u32', this.nQ], ['outTmp', 'u32', this.nQ], ['outArgs', 'u32', 8, B], ['outList', 'u32', this.maxQ], ['outBox', 'vec4f', 2], ['binQ', 'u32', this.maxQ * 1024], ['fldQ', 'vec2u', this.maxQ * 512], ['fldQ2', 'vec2u', this.maxQ * 512], ['phiQ', 'f32', this.maxQ * 512], ['phiQ2', 'f32', this.maxQ * 512], ['wetA', 'u32', 1024 * 768], ['cloudA', 'u32', 393216], ['cloudV', 'i32', 393216 * 4], ['damp', 'u32', C + 48 * 48 * 24], ['foamA', 'u32', C * 8], ['foamB', 'u32', C / 64],
-      ['gDrop', 'vec4f', this.maxG + 2 * this.maxD + 48], ['gGain', 'u32', this.maxG + this.maxD], ['gBin', 'u32', 1536 * 128 * 8 + 32768 * 16 + 65536 * 65 + 2 * 3840 * 256 + this.maxG], ['gFilm', 'f32', 8 * (NX + NZ) * NY], ['GN', 'u32', 4], ['bricksA', 'u32', C / 64], ['bricksB', 'u32', C / 64], ['prims', 'vec4f', MAX_PRIMS * 4], ['pud', 'u32', 16 * NX * NZ * 10],
+      ['gDrop', 'vec4f', this.maxG + 2 * this.maxD + 48], ['gGain', 'u32', this.maxG + this.maxD], ['gBin', 'u32', 1536 * 128 * 8 + 32768 * 16 + 65536 * 65 + 2 * 3840 * 256 + this.maxG], ['gFilm', 'f32', 8 * (NX + NZ) * NY], ['GN', 'u32', 4], ['bricksA', 'u32', C / 64], ['bricksB', 'u32', C / 64], ['blkSeen', 'u32', C / 64], ['blkKind', 'u32', C / 64], ['prims', 'vec4f', MAX_PRIMS * 4], ['pud', 'u32', 16 * NX * NZ * 10],
     ]) gpu.buffer(n, t, c, u);
     // multigrid hierarchy
     this.levels = []; let n = [...dims], off = 0;
@@ -81,8 +81,9 @@ export class Fluid {
     await Promise.all([g.load('fluid.wgsl'), ...(this.small ? [g.load('fluid.wgsl', { variant: 'LIST', only: ['wipe'] })] : []), g.load('fluid.wgsl', { variant: 'DENS', only: ['project'] }), g.load('fluid.wgsl', { variant: 'GHOST', only: ['classify', 'setup', 'project'] }), g.load('fluid.wgsl', { variant: 'FIRST', only: ['extrapolate'] }), g.load('mg.wgsl'),
       g.load('mg.wgsl', { variant: 'LEVEL0' }), g.load('mg.wgsl', { variant: 'ALPHA', only: ['reduce'] }), g.load('mg.wgsl', { variant: 'BETA', only: ['reduce'] }),
       g.load('bodies.wgsl'), ...(this.small ? [] /* lite.wgsl draws neither drops nor puddles */ : [g.load('cling.wgsl'), g.load('glass.wgsl', { alias: { paneOut: 'paneTex' } }), g.load('puddle.wgsl', { alias: { out: 'pudTex' } }), g.load('damp.wgsl', { only: ['bodies'], alias: { out: 'bodyDamp' } })]), g.load('solids.wgsl', { alias: { out: 'solidTex' } }),
-      g.load('surface.wgsl', { only: ['args', 'bin', 'gather', 'blur', 'brickDist'], alias: { out: 'sA', src: 'sB' } }),
-      g.load('surface.wgsl', { only: ['phiClear', 'phi', 'smooth', 'bricks', 'drops', 'dropsEnd', 'mist'], alias: { out: 'phiTex', src: 'sA', phiT: 'phiTex', phiQi: 'phiQ' } }),
+      g.load('surface.wgsl', { only: ['bin', 'brickDist', ...(this.small ? [] : ['args', 'gather', 'blur'])], alias: { out: 'sA', src: 'sB' } }),
+      g.load('surface.wgsl', { only: ['drops', 'dropsEnd', 'mist', ...(this.small ? [] : ['phiClear', 'phi', 'smooth', 'bricks'])], alias: { out: 'phiTex', src: 'sA', phiT: 'phiTex', phiQi: 'phiQ' } }),
+      ...(this.small ? [g.load('surface.wgsl', { variant: 'BLOCKS', only: ['look', 'kind', 'gather', 'blur'], alias: { out: 'sA', src: 'sB' } }), g.load('surface.wgsl', { variant: 'BLOCKS', only: ['phi', 'smooth', 'bricks'], alias: { out: 'phiTex', src: 'sA', phiQi: 'phiQ' } })] : []),
       g.load('outlist.wgsl', { alias: { src: 'outTmp', dst: 'outIdx' } }), ...(this.small ? [g.load('outlist.wgsl', { variant: 'AHEAD', only: ['edge'] })] : []), g.load('outer.wgsl', { alias: { out: 'phiO', fldI: 'fldQ', fldO: 'fldQ2', phiQi: 'phiQ', phiQo: 'phiQ2' } }),
       g.load('whitewater.wgsl', { alias: { out: 'foamTex' } }).then(() => g.renderPipeline('whitewater.lace', { targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] })),
       g.load('damp.wgsl', { only: ['solid'], alias: { out: 'dampTex' } }), g.load('foam.wgsl', { alias: { laceIn: 'laceTex', foamIn: 'foamMap' } })]);
@@ -101,7 +102,7 @@ export class Fluid {
     fl.forEach((f, i) => { if (f.sphere) { a.set(f.sphere, i * 4); b[i * 4 + 3] = f.r; } else { a.set(f.min, i * 4); b.set(f.max, i * 4); b[i * 4 + 3] = -1; } v.set(f.vel ?? [0, 0, 0], i * 4); });
     this.F.set({ a, b, v, n: fl.length }).upload();
     this.setParams(1 / 60, 1); const enc = g.device.createCommandEncoder();
-    for (const n of ['CT', 'args', 'prs', 'psi', 'gridS', 'bodyAcc', 'S', 'stat', 'wpos', 'WH', 'foamB', 'foamA', 'mistA', 'outP', 'OH', 'damp', 'outBox', 'outIdx', 'srcA', 'cloudV', 'gDrop', 'gGain', 'gBin', 'gFilm', 'GN']) enc.clearBuffer(R[n].buf);
+    for (const n of ['CT', 'args', 'prs', 'psi', 'gridS', 'bodyAcc', 'S', 'stat', 'wpos', 'WH', 'foamB', 'foamA', 'mistA', 'outP', 'OH', 'damp', 'outBox', 'outIdx', 'srcA', 'cloudV', 'gDrop', 'gGain', 'gBin', 'gFilm', 'GN', 'blkKind']) enc.clearBuffer(R[n].buf);
     if (g.kernels['spill.wetInit']) g.compute(enc, 'spill', p => p.run('spill.wetInit', 128, 96, 1, { wetOut: R.wetTex }));
     this.bakeSolids(enc);
     g.compute(enc, 'init', p => { p.run('fluid.fill', NX / 4, NY / 4, NZ / 4); p.run('fluid.fillEnd', 1); });
@@ -343,15 +344,16 @@ export class Fluid {
     if (init) { enc.clearBuffer(R.gridA.buf); }
     g.compute(enc, 'surface', p => {
       if (init) { p.ind('fluid.p2gRho', R.args, 0); this.classify(p, R.psi); }
-      const A = R.surfArgs; p.run('surface.args', 1); p.ind('surface.bin', R.args, 0); p.ind('surface.gather', A, 0, { out: R.sA });
-      let a = R.sA, b = R.sB;
-      for (const ax of [0, 1, 2]) { p.ind('surface.blur', A, 0, { src: a, axis: this.axes[ax], out: b }); [a, b] = [b, a]; }
-      p.run('surface.phiClear', F[0] / 8, F[1] / 8, F[2] / 4);
-      p.ind('surface.phi', A, 0, { src: a, out: R.phiTex, phiQi: this.phiQnow }); 
-      for (let i = 0; i < this.cfg.smooth; i++) p.ind('surface.smooth', A, 0, i & 1 ? { src: R.phiTmp, out: R.phiTex } : { src: R.phiTex, out: R.phiTmp });
+      // PC: every tile near water, listed. Phones: only the blocks near the surface, looked up block by block (surface.kind).
+      const A = R.surfArgs, K = F.map(v => v / 8), all = this.small ? (n, over) => p.run(`surface.${n}@BLOCKS`, ...K, over) : (n, over) => p.ind('surface.' + n, A, 0, over); p.ind('surface.bin', R.args, 0);
+      if (this.small) { p.run('surface.look@BLOCKS', ...K); p.run('surface.kind@BLOCKS', ...K); } else { p.run('surface.args', 1); p.run('surface.phiClear', K[0], K[1], 2 * K[2]); }
+      let a = R.sA, b = R.sB; all('gather', { out: a });
+      for (const ax of [0, 1, 2]) { all('blur', { src: a, axis: this.axes[ax], out: b }); [a, b] = [b, a]; }
+      all('phi', { src: a, out: R.phiTex, phiQi: this.phiQnow });
+      for (let i = 0; i < this.cfg.smooth; i++) all('smooth', i & 1 ? { src: R.phiTmp, out: R.phiTex } : { src: R.phiTex, out: R.phiTmp });
       if (this.cfg.smooth & 1) [R.phiTex, R.phiTmp] = [R.phiTmp, R.phiTex];
       p.ind('surface.drops', R.args, 0, { src: a, phiT: R.phiTex }); p.run('surface.dropsEnd', 1); p.run('surface.mist', Math.ceil(F[0] / 32), Math.ceil(F[1] / 32), Math.ceil(F[2] / 16), { out: R.mistTex });
-      const B = F.map(v => Math.ceil(v / 32)); p.run('surface.bricks', ...B, { src: R.phiTex });
+      const B = F.map(v => Math.ceil(v / 32)); p.run(this.small ? 'surface.bricks@BLOCKS' : 'surface.bricks', ...B, { src: R.phiTex });
       p.run('surface.brickDist', ...B, { axis: this.axes[0], src: R.bricksA, dst: R.bricksB });
       p.run('surface.brickDist', ...B, { axis: this.axes[1], src: R.bricksB, dst: R.bricksA });
       p.run('surface.brickDist', ...B, { axis: this.axes[2], src: R.bricksA, dst: R.bricksB });
