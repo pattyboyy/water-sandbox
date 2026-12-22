@@ -1,5 +1,5 @@
-import { GPU } from './gpu.js'; import { Fluid, QUALITY } from './fluid.js'; import { Renderer } from './renderer.js'; import { SCENES } from './scenes.js'; import { buildUI, bindInput } from './ui.js'; import { Sound } from './sound.js';
-const Q = new URLSearchParams(location.search), app = window.app = { paused: false, timeScale: 1, quality: Q.get('q') in QUALITY ? Q.get('q') : 'high' };
+import { GPU } from './gpu.js'; import { Fluid, QUALITY } from './fluid.js'; import { Renderer, narrow } from './renderer.js'; import { SCENES } from './scenes.js'; import { buildUI, bindInput } from './ui.js'; import { Sound } from './sound.js'; import { pick, watcher } from './quality.js';
+const Q = new URLSearchParams(location.search), app = window.app = { paused: false, timeScale: 1, quality: 'high' };
 const canvas = document.getElementById('view'), msg = document.getElementById('msg'), fail = t => { document.body.append(msg); msg.textContent = t; };
 /** A driver hiccup can take the graphics device away. Everything on it is gone then, so start over: at most twice a minute, and never in tests. */
 const retry = () => {
@@ -7,19 +7,20 @@ const retry = () => {
   setTimeout(() => location.reload(), 800); return true;
 };
 let baseLook;
-app.load = id => { const s = SCENES[id] ?? SCENES.dam, r = app.renderer; app.sceneId = SCENES[id] ? id : 'dam'; app.fluid.loadScene(structuredClone(s)); Object.assign(r.camera, structuredClone(s.camera));
+app.load = id => { const s = SCENES[id] ?? SCENES.dam, r = app.renderer; app.sceneId = SCENES[id] ? id : 'dam'; app.fluid.loadScene(structuredClone(s)); Object.assign(r.camera, structuredClone(s.camera)); r.camera.dist *= narrow(innerWidth / innerHeight);
   if (s.look || app.sceneLook) { for (const k of ['cloud', 'sunEl', 'turb', 'sunAz']) r.look[k] = s.look?.[k] ?? baseLook[k]; r.skyDirty = true; } app.sceneLook = !!s.look; r.reset = true; app.onScene?.(app.sceneId); };
 app.draw = () => { const e = app.gpu.device.createCommandEncoder(); app.renderer.render(e); const done = app.gpu.prof.end(e); app.gpu.device.queue.submit([e.finish()]); return done?.(); };
 app.tick = dt => { app.pre?.(); app.gpu.prof.begin(); if (!app.paused) app.fluid.step(dt); const d = app.draw(); app.sound?.frame(); return d; };
 /** Deterministic stepping for the test harness. */
 app.advance = async (n, dt = 1 / 60, drawEvery = 1) => { for (let i = 0; i < n; i++) { app.pre?.(); app.gpu.prof.begin(); app.fluid.step(dt); if (i % drawEvery === 0 || i > n - 14) await app.draw(); if (i % 4 === 3) await app.gpu.device.queue.onSubmittedWorkDone(); } await app.gpu.device.queue.onSubmittedWorkDone(); };
-const size = () => { const k = Math.min(devicePixelRatio, 2); return [innerWidth * k, innerHeight * k]; };
+const size = () => { const k = Math.min(devicePixelRatio, app.fluid?.small ? 1.5 : 2); return [innerWidth * k, innerHeight * k]; };
 app.ready = (async () => {
   const gpu = app.gpu = await GPU.create(); gpu.onLost = i => { if (retry()) fail('The graphics card dropped the page. Starting again…'); else fail(`The GPU device was lost (${i.message || i.reason}). Reload the page to restart.`); };
+  app.quality = pick(Q, gpu.adapter.info); const tooSlow = watcher(app.quality);
   gpu.onProgress = (n, of) => { msg.textContent = `Compiling shaders… ${n} of ${of}`; };
-  app.fluid = new Fluid(gpu, QUALITY[app.quality]); [canvas.width, canvas.height] = size();
+  app.fluid = new Fluid(gpu, QUALITY[app.quality]); if (app.fluid.small) gpu.lanes = 4; [canvas.width, canvas.height] = size();
   app.renderer = new Renderer(gpu, app.fluid, canvas); baseLook = structuredClone(app.renderer.look); await Promise.all([app.renderer.compile(), app.fluid.compile()]); gpu.onProgress = null;
-  app.sound = new Sound(app); buildUI(app); bindInput(app); app.load(Q.get('scene') ?? 'dam'); msg.remove(); if (Q.has('test')) document.getElementById('ui').hidden = !Q.has('ui'); else requestAnimationFrame(loop); return 'ok';
+  app.sound = new Sound(app); buildUI(app); bindInput(app); app.load(Q.get('scene') ?? 'dam'); msg.remove(); if (Q.has('test')) document.getElementById('ui').hidden = !Q.has('ui'); else { requestAnimationFrame(loop); setInterval(() => { const r = app.renderer, q = tooSlow(performance.now(), { fps: app.fps ?? 60, coarse: r.opt.scale <= r.opt.minScale * 1.1, paused: app.paused || document.hidden }); if (q) app.onSlow?.(q); }, 500); } return 'ok';
 })().catch(e => { if (retry()) fail('The graphics card dropped the page while it was starting. Trying again…'); else fail(e.message); console.error(e); throw e; });
 // Frame pacing: draw on every n-th display refresh, never queue more than two frames, and trade render
 // resolution for speed. An uncapped loop would keep the GPU at 100% and starve every other program.

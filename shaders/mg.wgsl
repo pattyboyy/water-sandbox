@@ -186,8 +186,13 @@ fn upd(i: u32, col: i32, n: vec3i) {
 // Conjugate gradient. Each tile writes a partial dot product, one workgroup reduces them.
 //#kernel spmv
 //#use L:u tiles:r flags:r idiag:r p:r:f32 Ap:rw:f32 psum:rw
+//#if SUBGROUPS
 var<workgroup> ws: array<f32, 64>; var<workgroup> wn: atomic<u32>;
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32, @builtin(subgroup_invocation_id) sid: u32) {
+//#else
+var<workgroup> ws: array<f32, 256>; var<workgroup> wp: array<f32, 16>;
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32) {
+//#endif
   let n = L.n.xyz; let c = tbase(tiles[wid.x], n) + vec3i(lid); var dotv = 0.0;
   if (all(c < n)) {
     let i = lidx(c, n); let d = idiag[i]; var s = 0.0;
@@ -201,19 +206,38 @@ var<workgroup> ws: array<f32, 64>; var<workgroup> wn: atomic<u32>;
     }
     Ap[i] = s;
   }
+//#if SUBGROUPS
   let t = subgroupAdd(dotv); if (sid == 0u) { ws[atomicAdd(&wn, 1u)] = t; }
   workgroupBarrier();
   if (li == 0u) { var q = 0.0; for (var k = 0u; k < atomicLoad(&wn); k++) { q += ws[k]; } psum[wid.x] = q; }
+//#else
+  ws[li] = dotv; workgroupBarrier();
+  if (li < 16u) { var q = 0.0; for (var k = 0u; k < 16u; k++) { q += ws[li * 16u + k]; } wp[li] = q; }
+  workgroupBarrier();
+  if (li == 0u) { var q = 0.0; for (var k = 0u; k < 16u; k++) { q += wp[k]; } psum[wid.x] = q; }
+//#endif
 }
 //#kernel dotRZ
 //#use L:u tiles:r r:r:f32 z:r:f32 psum:rw
+//#if SUBGROUPS
 var<workgroup> ws: array<f32, 64>; var<workgroup> wn: atomic<u32>;
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32, @builtin(subgroup_invocation_id) sid: u32) {
+//#else
+var<workgroup> ws: array<f32, 256>; var<workgroup> wp: array<f32, 16>;
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32) {
+//#endif
   let n = L.n.xyz; let c = tbase(tiles[wid.x], n) + vec3i(lid); var dotv = 0.0;
   if (all(c < n)) { let i = lidx(c, n); dotv = r[i] * z[i]; }
+//#if SUBGROUPS
   let t = subgroupAdd(dotv); if (sid == 0u) { ws[atomicAdd(&wn, 1u)] = t; }
   workgroupBarrier();
   if (li == 0u) { var q = 0.0; for (var k = 0u; k < atomicLoad(&wn); k++) { q += ws[k]; } psum[wid.x] = q; }
+//#else
+  ws[li] = dotv; workgroupBarrier();
+  if (li < 16u) { var q = 0.0; for (var k = 0u; k < 16u; k++) { q += ws[li * 16u + k]; } wp[li] = q; }
+  workgroupBarrier();
+  if (li == 0u) { var q = 0.0; for (var k = 0u; k < 16u; k++) { q += wp[k]; } psum[wid.x] = q; }
+//#endif
 }
 //#kernel reduce
 //#use psum:r tileArgs:r S:rw

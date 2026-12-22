@@ -4,6 +4,7 @@
 //             -> implicit density projection -> surface reconstruction.
 
 export const QUALITY = {
+  mini:   { dims: [96, 48, 48],    maxP: 7.6e5, maxW: 1.0e5, small: true }, // phones
   low:    { dims: [128, 64, 64],   maxP: 1.7e6, maxW: 2.6e5 },
   medium: { dims: [160, 80, 80],   maxP: 3.2e6, maxW: 5.2e5 },
   high:   { dims: [192, 96, 96],   maxP: 5.6e6, maxW: 1.0e6 },
@@ -13,12 +14,12 @@ export const MAX_BODIES = 24, MAX_PRIMS = 64, SHAPES = { sphere: 0, box: 1, cyli
 const PRIM = { sphere: 0, box: 1, cylinder: 2, torus: 3, ellipsoid: 4, plane: 5, tube: 6 };
 
 export class Fluid {
-  constructor(gpu, { dims, maxP, maxW }) {
-    this.gpu = gpu; this.dims = dims; this.maxP = Math.round(maxP); this.maxW = Math.round(maxW);
+  constructor(gpu, { dims, maxP, maxW, small = false }) {
+    this.gpu = gpu; this.small = small; /* phones: helper pictures at half the size, or the page needs more memory than they allow */ const half = small ? 2 : 1; this.dims = dims; this.maxP = Math.round(maxP); this.maxW = Math.round(maxW);
     const [NX, NY, NZ] = dims; this.cells = NX * NY * NZ;
-    this.maxG = NX > 150 ? 65536 : 32768; /* drops on the glass */ this.maxD = this.maxG / 2; /* drops on floating objects and stone */ this.maxO = NX > 200 ? 1048576 : 524288; /* water in flight: Colliding dams throws 0.3 million parcels on High, over 0.6 on Ultra; what does not fit bounces off the open top */ gpu.defs = { NX, NY, NZ, MAXP: this.maxP, MAXW: this.maxW, MAXO: this.maxO, WX: 1024, WY: 768, MAXG: this.maxG, MAXD: this.maxD, DROPX: 1536, DROPY: 128 };
+    this.maxG = NX > 150 ? 65536 : 32768; /* drops on the glass */ this.maxD = this.maxG / 2; /* drops on floating objects and stone */ this.maxO = NX > 200 ? 1048576 : small ? 131072 : 524288; /* water in flight: Colliding dams throws 0.3 million parcels on High, over 0.6 on Ultra; what does not fit bounces off the open top */ gpu.defs = { NX, NY, NZ, MAXP: this.maxP, MAXW: this.maxW, MAXO: this.maxO, WX: 1024, WY: 768, MAXG: this.maxG, MAXD: this.maxD, DROPX: 1536, DROPY: 128 };
     // bricks for the surface of water outside the tank: 1.28 m to each side, down to the floor and up to the ceiling
-    { const k = 4 * 5.12 / NX, QF = Math.ceil(1.28 / k), QG = Math.ceil(0.32 / k - 0.01); this.maxQ = NX > 200 ? 16128 : NX > 180 ? 12288 : 6144; /* at most 16383: outer.atlas needs four groups each */ this.maxE = 262144; Object.assign(gpu.defs, { QF, QG, QX: NX / 4 + 2 * QF, QY: NY / 2 + QG, QZ: NZ / 4 + 2 * QF, MAXQ: this.maxQ, MAXE: this.maxE }); this.nQ = (NX / 4 + 2 * QF) * (NY / 2 + QG) * (NZ / 4 + 2 * QF); }
+    { const k = 4 * 5.12 / NX, QF = Math.ceil(1.28 / k), QG = Math.ceil(0.32 / k - 0.01); this.maxQ = NX > 200 ? 16128 : NX > 180 ? 12288 : small ? 2048 : 6144; /* at most 16383: outer.atlas needs four groups each */ this.maxE = small ? 65536 : 262144; Object.assign(gpu.defs, { QF, QG, QX: NX / 4 + 2 * QF, QY: NY / 2 + QG, QZ: NZ / 4 + 2 * QF, MAXQ: this.maxQ, MAXE: this.maxE }); this.nQ = (NX / 4 + 2 * QF) * (NY / 2 + QG) * (NZ / 4 + 2 * QF); }
     this.cfg = { substeps: 0, pcg: 4, pcgRho: 2, moreRho: 4, more: 2, tolRho: 3e-5, tol: 1e-5, flip: 0.97, affDamp: 0.0, vmax: 30, densK: 1.0,
       dropR: 0.72, surfR: 1.06, smooth: 2, density: true, ghost: true, sheets: true, open: true, rim: 2, lip: 0.78, beads: 4200 /* drops per m2 that a receding film leaves on glass */, foam: true, foamE: [0.6, 7, 14, 75], foamRate: [8, 24, 1, 100], foamLife: 2.6, foamLay: 6.5e-4, fallAir: 32, cohere: [3000, 30, 0.6, 0], boil: 0.11, pop: 2.2, holes: 0.62, shred: 0.45, stir: 1.5e-4, shut: 0.02, fine: 1.6, beat: 0.07, gath: [0.5, 0.1], sunk: 3.5, milk: 0.3, lump: 0.011 };
     this.h = 0.025; this.time = 0; this.frame = 0; this.bodyCount = 0; this.count = 0;
@@ -61,8 +62,8 @@ export class Fluid {
     const F = this.fdims = dims.map(v => v * 2);
     gpu.texture('solidTex', 'r16float', F); gpu.texture('sA', 'rgba16float', F); gpu.texture('sB', 'rgba16float', F); gpu.res.cohT = gpu.res.sB; /* where the last frame's water lay: fluid.g2p */
     gpu.texture('phiTex', 'r16float', F); gpu.texture('phiTmp', 'r16float', F); gpu.texture('phiO', 'r16float', [160, 160, this.maxQ / 256 * 10]); gpu.texture('foamTex', 'r16float', F); gpu.texture('wetTex', 'rgba16float', [1024, 768]); gpu.texture('wetTmp', 'rgba16float', [1024, 768]); gpu.texture('dampTex', 'rgba8unorm', dims); gpu.texture('pudTex', 'rgba16float', [4 * dims[0], 4 * dims[2]]); gpu.texture('paneTex', 'rg16float', [4 * (dims[0] + dims[2]), dims[1]]); gpu.texture('bodyDamp', 'rgba8unorm', [48 * 24, 48]); gpu.texture('cloudTex', 'rg16float', [96, 64, 64]); gpu.texture('mistTex', 'r16float', F.map(v => v / 4));
-    const RT = GPUTextureUsage; gpu.texture('foamMap', 'rgba16float', [3072, Math.round(3072 * dims[2] / dims[0])], { usage: RT.STORAGE_BINDING | RT.TEXTURE_BINDING, mips: 5 });
-    { const s = [1024, Math.round(1024 * dims[2] / dims[0])], q = [2048, Math.round(2048 * dims[2] / dims[0])]; gpu.texture('foamSp', 'rgba16float', q, { usage: RT.RENDER_ATTACHMENT | RT.TEXTURE_BINDING }); gpu.texture('flowA', 'rgba16float', s); gpu.texture('flowB', 'rgba16float', s); gpu.texture('laceTex', 'rgba16float', [1024, 1024], { mips: 9 }); gpu.texture('boilTex', 'rgba16float', [512, 512]); gpu.texture('topTex', 'rgba16float', [dims[0], dims[2]]); gpu.texture('foamQA', 'rgba16float', q); gpu.texture('foamQB', 'rgba16float', q); }
+    const RT = GPUTextureUsage; gpu.texture('foamMap', 'rgba16float', [3072 / half, Math.round(3072 / half * dims[2] / dims[0])], { usage: RT.STORAGE_BINDING | RT.TEXTURE_BINDING, mips: 5 });
+    { const s = [1024 / half, Math.round(1024 / half * dims[2] / dims[0])], q = [2048 / half, Math.round(2048 / half * dims[2] / dims[0])]; gpu.texture('foamSp', 'rgba16float', q, { usage: RT.RENDER_ATTACHMENT | RT.TEXTURE_BINDING }); gpu.texture('flowA', 'rgba16float', s); gpu.texture('flowB', 'rgba16float', s); gpu.texture('laceTex', 'rgba16float', [1024, 1024], { mips: 9 }); gpu.texture('boilTex', 'rgba16float', [512, 512]); gpu.texture('topTex', 'rgba16float', [dims[0], dims[2]]); gpu.texture('foamQA', 'rgba16float', q); gpu.texture('foamQB', 'rgba16float', q); }
     gpu.sampler('smpL', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 8 }); this.Fl = gpu.uniform('Fl', { fresh: 'f32', boil: 'f32', pop: 'f32', holes: 'f32', shred: 'f32', stir: 'f32', shut: 'f32', fine: 'f32', beat: 'f32', gath: 'vec2f', sunk: 'f32', milk: 'f32', lump: 'f32' });
     gpu.sampler('smp', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
     // element types for buffers that shaders reinterpret

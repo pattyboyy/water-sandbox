@@ -56,8 +56,9 @@ export class GPU {
     if (!adapter) throw new Error('No WebGPU adapter found.');
     const want = ['timestamp-query', 'subgroups', 'shader-f16', 'float32-filterable',
       'texture-formats-tier1', 'texture-formats-tier2', 'bgra8unorm-storage'];
-    const requiredFeatures = want.filter(f => adapter.features.has(f));
-    for (const f of ['subgroups', 'texture-formats-tier1'])
+    const without = new URLSearchParams(globalThis.location?.search ?? '').get('without')?.split(',') ?? []; // ?without=subgroups,float32-filterable: try the page as on a device that lacks these
+    const requiredFeatures = want.filter(f => adapter.features.has(f) && !without.includes(f));
+    for (const f of ['texture-formats-tier1'])
       if (!adapter.features.has(f)) throw new Error(`This GPU/browser lacks the WebGPU feature "${f}".`);
     const L = adapter.limits, requiredLimits = {};
     for (const k of ['maxBufferSize', 'maxStorageBufferBindingSize', 'maxStorageBuffersPerShaderStage',
@@ -70,10 +71,10 @@ export class GPU {
 
   constructor(adapter, device) {
     this.adapter = adapter; this.device = device; this.res = {}; this.kernels = {};
-    this.indirect = new Map(); /* where each kernel last got its group count, for tools/scenes.mjs */ this.defs = {}; this.sources = {}; this.structs = {}; this.errors = [];
+    this.indirect = new Map(); /* where each kernel last got its group count, for tools/scenes.mjs */ this.defs = {}; this.sources = {}; this.structs = {}; this.errors = []; this.lanes = Infinity; this.busy = 0; this.queue = [];
     this.bgCache = new Map(); this.prof = new Profiler(this);
     device.addEventListener('uncapturederror', e => {
-      if (this.errors.length < 20) { this.errors.push(e.error.message); console.error('[gpu]', e.error.message); }
+      if (this.errors.length < 20) { this.errors.push(e.error.message); console.error('[gpu]', e.error.message); if (this.errors.length === 1) this.onError?.(e.error.message); }
     });
     device.lost.then(i => { this.lost = i; if (i.reason !== 'destroyed') this.onLost?.(i); });
   }
@@ -155,7 +156,7 @@ export class GPU {
         if (!r) throw new Error(`texture ${name}?`);
         const depth = r.format.startsWith('depth'), uint = r.format.endsWith('uint');
         const cube = r.dim === 'cube';
-        e.texture = { sampleType: depth ? 'depth' : uint ? 'uint' : 'float', viewDimension: r.dim };
+        e.texture = { sampleType: depth ? 'depth' : uint ? 'uint' : r.format.endsWith('32float') ? 'unfilterable-float' /* many phones cannot filter these; they are only read texel by texel */ : 'float', viewDimension: r.dim };
         src += `${d} ${name}: ${depth ? 'texture_depth_2d' : `texture_${cube ? 'cube' : r.dim}<${uint ? 'u32' : 'f32'}>`};\n`;
       } else if (mode === 'w') {
         if (!r) throw new Error(`texture ${name}?`);
@@ -185,9 +186,12 @@ export class GPU {
     return mod;
   }
 
+  /** Phones: only `lanes` shaders are compiled at a time, because all at once needs more memory than a phone gives a page. */
+  async lane() { if (this.busy >= this.lanes) await new Promise(r => this.queue.push(r)); else this.busy++; return () => { const next = this.queue.shift(); if (next) next(); else this.busy--; }; }
+
   /** Compile every kernel in a file. `variant` adds boolean defines and suffixes the kernel names; `alias` gives a texture, or its name, to stand in for a per-pass one. */
   async load(file, { variant = null, only = null, extra = {}, alias = null } = {}) {
-    const defs = { ...this.defs, ...extra, ...(variant ? { [variant]: true } : {}) };
+    const defs = { ...this.defs, SUBGROUPS: this.device.features.has('subgroups'), ...extra, ...(variant ? { [variant]: true } : {}) };
     const text = await this.preprocess(file, defs);
     const [prelude, ...parts] = text.split(/^\s*\/\/#kernel\s+/m);
     const ns = file.replace('.wgsl', '');
@@ -199,12 +203,13 @@ export class GPU {
       const d = this.declare(use, alias);
       const enables = (this.device.features.has('subgroups') ? 'enable subgroups;\n' : '') +
         (this.device.features.has('shader-f16') ? 'enable f16;\n' : '');
+      const free = await this.lane(); try {
       const mod = await this.module(key, enables + this.constants() + d.src + prelude + body);
       const layout = this.device.createPipelineLayout({ bindGroupLayouts: [d.layout] });
       const k = { key, names: d.names, bgl: d.layout, module: mod, layout };
       if (/@compute/.test(body)) k.pipeline = await this.device.createComputePipelineAsync(
         { label: key, layout, compute: { module: mod, entryPoint: 'main' } });
-      this.kernels[key] = k; this.onProgress?.(++this.done, this.todo);
+      this.kernels[key] = k; this.onProgress?.(++this.done, this.todo); } finally { free(); }
     }));
   }
 

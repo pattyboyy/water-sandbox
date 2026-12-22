@@ -11,17 +11,20 @@ export class Camera {
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
     const back = [Math.cos(this.yaw) * cp, sp, Math.sin(this.yaw) * cp];
     const eye = this.target.map((t, i) => t + back[i] * this.dist), fwd = back.map(x => -x);
-    const right = norm(cross(fwd, [0, 1, 0])), up = cross(right, fwd), t = Math.tan(this.fov * Math.PI / 360);
+    const right = norm(cross(fwd, [0, 1, 0])), up = cross(right, fwd), t = Math.tan(this.fov * Math.PI / 360) * narrow(aspect);
     return { eye, fwd, right, up, tx: t * aspect, ty: t };
   }
 }
 
+/** Upright phones: half of what the picture lacks in width comes from a wider view, the other half from standing further back (main.js). */
+export const narrow = aspect => Math.sqrt(Math.min(2.4, Math.max(1, 1.25 / aspect)));
+
 export class Renderer {
   constructor(gpu, fluid, canvas) {
-    this.gpu = gpu; this.fluid = fluid; this.canvas = canvas; this.camera = new Camera(); this.frame = 0; this.reset = true;
+    const half = this.half = fluid.small ? 2 : 1; this.gpu = gpu; this.fluid = fluid; this.canvas = canvas; this.camera = new Camera(); this.frame = 0; this.reset = true;
     this.ctx = canvas.getContext('webgpu'); this.format = navigator.gpu.getPreferredCanvasFormat();
     this.ctx.configure({ device: gpu.device, format: this.format, alphaMode: 'opaque' });
-    this.opt = { scale: 0.8, minScale: 0.5, maxScale: 1, taa: 0.1, sharp: 0.35, exposure: 1.1, contrast: 1.26, sat: 1.16, ripple: 1.0, film: 0.010, fine: 2, sheen: 0.12, strip: 7, lens: 0, caustics: true, foam: 1, mblur: 0.02, pn: 768, cauBlend: 0.4 };
+    this.opt = { scale: 0.8, minScale: 0.5, maxScale: 1, taa: 0.1, sharp: 0.35, exposure: 1.1, contrast: 1.26, sat: 1.16, ripple: 1.0, film: 0.010, fine: 2, sheen: 0.12, strip: 7, lens: 0, caustics: true, foam: 1, mblur: 0.02, pn: 768 / half, cauBlend: 0.4 }; if (fluid.small) Object.assign(this.opt, { scale: 0.5, minScale: 0.35 });
     this.look = { sunEl: 21, sunAz: 214, turb: 0.65, cloud: 0.31, seed: 3, absorb: [0.40, 0.075, 0.042], scat: [0.012, 0.026, 0.032],
       floorA: [0.80, 0.83, 0.82], floorB: [0.62, 0.72, 0.74], darkA: [0.13, 0.22, 0.27], darkB: [0.08, 0.16, 0.21], solidTint: [1, 1, 1], tile: 0.25, glass: 1, place: 'black', wind: 7, windDir: 62 };
     const T = GPUTextureUsage, R = gpu.res;
@@ -33,10 +36,10 @@ export class Renderer {
     this.K = gpu.uniform('K', { sun: 'vec4f', sunI: 'f32', turb: 'f32', cloud: 'f32', seed: 'f32', row: 'f32', neutral: 'f32', lamp: 'vec4f' });
     this.LY = [0, 1, 2].map(() => gpu.uniform('LY', { ext: 'vec4f', texel: 'f32', id: 'i32' }));
     gpu.sampler('smpR', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
-    gpu.texture('skyTex', 'rgba16float', [4096, 2048], { mips: 9 }); gpu.texture('noiseTex', 'rgba16float', [1024, 1024], { mips: 11 });
-    gpu.buffer('light', 'vec4f', 10); gpu.buffer('expo', 'f32', 4); gpu.buffer('pickOut', 'vec4f', 4); gpu.buffer('photon', 'vec4f', 1024 * 1024 * 2);
+    gpu.texture('skyTex', 'rgba16float', [4096 / half, 2048 / half], { mips: 9 }); gpu.texture('noiseTex', 'rgba16float', [1024, 1024], { mips: 11 });
+    gpu.buffer('light', 'vec4f', 10); gpu.buffer('expo', 'f32', 4); gpu.buffer('pickOut', 'vec4f', 4); gpu.buffer('photon', 'vec4f', (1024 / half) ** 2 * 2);
     const att = T.RENDER_ATTACHMENT | T.TEXTURE_BINDING;
-    this.maps = [['cauFloor', [2048, 1024]], ['cauGround', [1024, 1024]], ['cauLight', [1024, 1024]]].map(([n, s]) => {
+    this.maps = [['cauFloor', [2048, 1024]], ['cauGround', [1024, 1024]], ['cauLight', [1024, 1024]]].map(([n, z]) => { const s = z.map(v => v / half);
       gpu.texture(n + 'Raw', 'rgba16float', s, { usage: att }); gpu.texture(n, 'rgba16float', s); gpu.texture(n + 'P', 'rgba16float', s); return n; });
     this.SE = gpu.uniform('SE', { A: 'vec4f', B: 'vec4f', C: 'vec4f', D: 'vec4f', E: 'vec4f' }); this.CI = [0, 1, 2].map(c => { const u = gpu.uniform('CI', { c: 'f32' }); u.set({ c }).upload(); return u; });
     gpu.buffer('sea', 'vec4f', 256 * 256 * 6); gpu.buffer('seaF', 'f32', 256 * 256 * 3); for (const n of ['D', 'N']) for (const c of [0, 1, 2]) { gpu.texture('sea' + n + c, 'rgba16float', [256, 256], { mips: 9 }); const t = R['sea' + n + c]; t.view = t.tex.createView(); }
@@ -89,10 +92,10 @@ export class Renderer {
   /** Bake sky, clouds and lighting. Split into bands so no single submission hogs the GPU. */
   bakeSky() {
     const g = this.gpu, R = g.res, l = this.look, q = g.device.queue; if (this.place === 'room') return this.bakeRoom(); this.roomKey = null;
-    if (this.place === 'black') { this.skyDirty = false; this.K.set({ sun: [...this.sunDir(), 0], sunI: 20, lamp: [9.2, 9.1, 8.8, 0.7] }).upload(); const e = g.device.createCommandEncoder(); g.compute(e, 'sky', p => p.run('sky.studio', 512, 256, 1, { out: g.mipView(R.skyTex, 0) })); q.submit([e.finish()]); return this.light(); }
+    if (this.place === 'black') { this.skyDirty = false; this.K.set({ sun: [...this.sunDir(), 0], sunI: 20, lamp: [9.2, 9.1, 8.8, 0.7] }).upload(); const e = g.device.createCommandEncoder(); g.compute(e, 'sky', p => p.run('sky.studio', 512 / this.half, 256 / this.half, 1, { out: g.mipView(R.skyTex, 0) })); q.submit([e.finish()]); return this.light(); }
     this.K.set({ lamp: [0, 0, 0, 0], sun: [...this.sunDir(), 0], sunI: 20, turb: l.turb, cloud: l.cloud, seed: l.seed, neutral: this.place === 'forest' ? 0.6 : 0 });
-    for (let row = 0; row < 2048; row += 128) {
-      this.K.set({ row }).upload(); const e = g.device.createCommandEncoder(); g.compute(e, 'sky', p => p.run('sky.sky', 512, 16, 1, { out: g.mipView(R.skyTex, 0) })); q.submit([e.finish()]);
+    for (let row = 0; row < 2048 / this.half; row += 128) {
+      this.K.set({ row }).upload(); const e = g.device.createCommandEncoder(); g.compute(e, 'sky', p => p.run('sky.sky', 512 / this.half, 16, 1, { out: g.mipView(R.skyTex, 0) })); q.submit([e.finish()]);
     }
     const light = () => { const e = g.device.createCommandEncoder(); g.compute(e, 'sky', p => { this.mips(p, R.skyTex); p.run('sky.irradiance', 1); }); q.submit([e.finish()]); };
     light(); this.skyDirty = false; if (this.place === 'forest') { const s = this.sunDir(), su = norm(cross([0, 1, 0], s)); this.forest.bake(s, su, cross(s, su), this); light(); }
@@ -117,7 +120,7 @@ export class Renderer {
       pix: 2 * b.ty / this.h, time: f.time, pn: o.pn, tile: l.tile, glass: l.glass, ripple: o.ripple, film: o.film /* m, waves on running films */, fine: o.fine, strip: o.strip, sheen: o.sheen /* slope of the ripples too fine to draw */, waterY: f.scene?.waterY ?? 0.4, lens: o.lens, focus: o.focus ?? this.camera.dist, cauBlend: this.reset ? 1 : o.cauBlend,
       taa: o.taa, reset: +this.reset, exposure: o.exposure * (wood ? 0.86 : room ? 0.68 + 0.3 * (1 - Math.min(1, Math.max(0, (this.camera.dist - 1.2) / 3.3))) : black ? 2.1 : 1) /* darker in the bedroom while its lamps are in view */, contrast: o.contrast, sat: o.sat, sharp: o.sharp, foamK: f.cfg.foam ? o.foam * 26 : 0, frame: this.frame, nBodies: f.bodyCount, hasSolid: +(f.prims.length > 0), sea, seaY, wood, rim: f.rimCells * f.h, room, black, mblur: o.mblur, metal: +!!f.scene?.metal, simDt: Math.min(0.05, Math.max(0, f.time - (this.simT ?? f.time))) }); this.simT = f.time;
     this.V.upload(); this.prevVP = M;
-    const ext = [[L[0] / 2 + m, L[2] / 2 + m], gext, [lext, lext]], tx = [2 * ext[0][0] / 2048, 2 * gext[0] / 1024, 2 * lext / 1024];
+    const ext = [[L[0] / 2 + m, L[2] / 2 + m], gext, [lext, lext]], tx = [2 * ext[0][0] / 2048, 2 * gext[0] / 1024, 2 * lext / 1024].map(v => v * this.half);
     this.LY.forEach((u, i) => u.set({ ext: [...ext[i], 0, 0], texel: tx[i], id: i }).upload());
   }
 

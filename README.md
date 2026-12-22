@@ -13,7 +13,8 @@ A real-time 3D water physics sandbox with its own WebGPU engine. No dependencies
 ## Requirements
 
 - A recent Chrome or Edge on a computer. The page says so if the browser or graphics card lacks something it needs.
-- A fast graphics card. It is developed on an RTX 4090 at the setting High; add `?q=medium` or `?q=low` to the address on anything slower.
+- Phones are experimental: the page starts a much smaller simulation there. On an iPhone it needs iOS 26 or newer. It has not been tried on a real phone yet; if something fails, the page shows the message.
+- On a computer, a fast graphics card. It is developed on an RTX 4090 at the setting High. The page picks a smaller simulation by itself on cards that are surely slower, and offers one if the picture stutters. The setting is under Quality in the panel; `?q=mini`, `low`, `medium`, `high` or `ultra` in the address sets it directly.
 - Some patience at the first start: the browser compiles all shaders, which takes about 20 seconds even on a fast computer. Later starts take a few seconds.
 
 ## Run it on your computer
