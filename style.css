@@ -1,7 +1,7 @@
 :root { --ink: #e9eef0; --dim: #a9b6bb; --panel: rgb(16 22 25 / .62); --line: rgb(255 255 255 / .11); --hot: #8fd8d2; color-scheme: dark; font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 * { box-sizing: border-box; } html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; background: #000; color: var(--ink); }
 #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-#msg { position: fixed; inset: 0; display: grid; place-items: center; padding: 2rem; text-align: center; font-size: 15px; color: var(--dim); pointer-events: none; }
+#msg { white-space: pre-line; position: fixed; inset: 0; display: grid; place-items: center; padding: 2rem; text-align: center; font-size: 15px; color: var(--dim); pointer-events: none; }
 #ui[hidden] { display: none; } #ui { position: fixed; inset: 0; pointer-events: none; }
 #scenes, #panel, #offer, #menu, #dock > div { pointer-events: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; backdrop-filter: blur(18px) saturate(1.3); }
 button, select, input { touch-action: manipulation; } button, select { font: inherit; color: inherit; background: none; border: 0; border-radius: 7px; padding: 6px 10px; cursor: pointer; white-space: nowrap; } select { background: rgb(255 255 255 / .07); } option { background: #182024; }

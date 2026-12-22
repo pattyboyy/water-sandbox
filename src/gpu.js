@@ -71,7 +71,7 @@ export class GPU {
 
   constructor(adapter, device) {
     this.adapter = adapter; this.device = device; this.res = {}; this.kernels = {};
-    this.indirect = new Map(); /* where each kernel last got its group count, for tools/scenes.mjs */ this.defs = {}; this.sources = {}; this.structs = {}; this.errors = []; this.lanes = Infinity; this.busy = 0; this.queue = [];
+    this.indirect = new Map(); /* where each kernel last got its group count, for tools/scenes.mjs */ this.defs = {}; this.sources = {}; this.structs = {}; this.errors = []; this.lanes = Infinity; this.busy = 0; this.queue = []; this.working = new Map(); /* shaders being compiled, and since when */ this.took = {};
     this.bgCache = new Map(); this.prof = new Profiler(this);
     device.addEventListener('uncapturederror', e => {
       if (this.errors.length < 20) { this.errors.push(e.error.message); console.error('[gpu]', e.error.message); if (this.errors.length === 1) this.onError?.(e.error.message); }
@@ -203,13 +203,13 @@ export class GPU {
       const d = this.declare(use, alias);
       const enables = (this.device.features.has('subgroups') ? 'enable subgroups;\n' : '') +
         (this.device.features.has('shader-f16') ? 'enable f16;\n' : '');
-      const free = await this.lane(); try {
+      const free = await this.lane(), t0 = performance.now(); this.working.set(key, t0); try {
       const mod = await this.module(key, enables + this.constants() + d.src + prelude + body);
       const layout = this.device.createPipelineLayout({ bindGroupLayouts: [d.layout] });
       const k = { key, names: d.names, bgl: d.layout, module: mod, layout };
       if (/@compute/.test(body)) k.pipeline = await this.device.createComputePipelineAsync(
         { label: key, layout, compute: { module: mod, entryPoint: 'main' } });
-      this.kernels[key] = k; this.onProgress?.(++this.done, this.todo); } finally { free(); }
+      this.kernels[key] = k; this.took[key] = performance.now() - t0; this.onProgress?.(++this.done, this.todo); } finally { this.working.delete(key); free(); }
     }));
   }
 
