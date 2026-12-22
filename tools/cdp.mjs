@@ -13,7 +13,7 @@ export async function launch({ width = 1600, height = 900, headed = false, limit
   // So at most two run at once (SLOTS), they start at least five seconds apart, and whoever comes later waits.
   // A run that was killed cannot take its lock away: the lock names its processes, and once they are all gone it counts for nothing.
   const alive = p => { try { process.kill(p, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } }, drop = l => { try { rmSync(join(l, 'pids'), { force: true }); rmdirSync(l); } catch {} };
-  const dead = l => { try { const p = readFileSync(join(l, 'pids'), 'utf8').trim().split(' ').map(Number); return p.length > 0 && !p.some(alive); } catch { return false; } };
+  const dead = l => { try { const p = readFileSync(join(l, 'pids'), 'utf8').trim().split(' ').map(Number).filter(v => v > 0); /* a crash of the computer leaves only zero bytes */ return p.length ? !p.some(alive) : Date.now() - statSync(l).mtimeMs > 2e4; } catch { return false; } };
   const take = (l, old) => { try { mkdirSync(l); try { writeFileSync(join(l, 'pids'), String(process.pid)); } catch {} return true; } catch { try { if (dead(l) || Date.now() - statSync(l).mtimeMs > old) drop(l); } catch {} return false; } };
   const sleep = ms => new Promise(r => setTimeout(r, ms)), slots = Math.min(3, +(process.env.SLOTS ?? 2)), gate = join(tmpdir(), 'watersim-chrome-start.lock'), t0 = Date.now(); let dir, lock, told = false;
   while (!lock) { for (let i = 0; i < slots && !lock; i++) { const l = join(tmpdir(), `watersim-chrome-${i}.lock`); if (take(l, 6e5)) { lock = l; dir = join(tmpdir(), `watersim-chrome-${i}`); } }

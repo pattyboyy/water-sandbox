@@ -20,11 +20,11 @@ fn ph(q: vec3f) -> f32 { return textureSampleLevel(phiTex, smp, vec3f(q.x, selec
   let crease = smoothstep(0.3, 1.3, -lap) * smoothstep(6.0, 40.0, shear) * step(-2.0, f);
   // Falling water tears itself up on the way down and turns white in streaks.
   let falling = smoothstep(1.6, 3.6, -v.y) * step(-1.6, f) * smoothstep(0.38, 0.68, thrown(v.xyz, P.gravity.xyz, P.time));
-  seed = hash(i * 31u + P.frame * 2654435761u); let want = ek * (P.foamRate.x * ita + P.foamRate.y * crest + P.foamRate.w * crease + P.fallAir * falling) * P.dt * P.foamRate.z; var cnt = u32(want + rnd()); if (cnt == 0u) { return; } cnt = min(cnt, 5u);
+  seed = hash(i * 31u + P.frame * 2654435761u); let want = ek * (P.foamRate.x * ita + P.foamRate.y * crest + P.foamRate.w * crease + P.fallAir * falling) * 0.5 * P.frameDt * P.foamRate.z; /* not dt: this runs once per frame, however many steps the frame has */ var cnt = u32(want + rnd()); if (cnt == 0u) { return; } cnt = min(cnt, 5u);
   let o = atomicAdd(&WH[0], cnt); atomicAdd(&WH[16u + part(p)], u32(f32(cnt) * (1.0 - falling) + rnd())); /* for sound.js: air taken under water */ let dir = v.xyz / max(sqrt(sp2), 1e-4); let t1 = normalize(cross(dir, vec3f(0.31, 0.77, 0.55)) + vec3f(1e-6)); let t2 = cross(dir, t1);
   for (var k = 0u; k < cnt; k++) {
     let j = (o + k) % u32(MAXW); let r = 0.55 * sqrt(rnd()); let th = 2.0 * PI * rnd(); let lat = t1 * cos(th) * r + t2 * sin(th) * r;
-    wpos[j] = vec4f(clamp(p + lat + dir * rnd() * sqrt(sp2) * P.dt / P.h, vec3f(0.05), Nf - 0.05), P.foamLife * (0.35 + 1.1 * rnd()) * (0.5 + 0.5 * max(ita, crease)) * mix(1.0, 0.4, falling)); // torn falling water closes up again soon after it lands
+    wpos[j] = vec4f(clamp(p + lat + dir * rnd() * sqrt(sp2) * 0.5 * P.frameDt / P.h, vec3f(0.05), Nf - 0.05), P.foamLife * (0.35 + 1.1 * rnd()) * (0.5 + 0.5 * max(ita, crease)) * mix(1.0, 0.4, falling)); // torn falling water closes up again soon after it lands
     wvel[j] = vec4f(v.xyz + lat * 0.8 + (rnd3() - 0.5) * 0.22 * sqrt(sp2), rnd());
   }
 }

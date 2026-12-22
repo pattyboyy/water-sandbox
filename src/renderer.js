@@ -117,7 +117,7 @@ export class Renderer {
     this.V.set({ eye: [...b.eye, 1], fwd: [...b.fwd, 0], right: [...b.right.map(x => x * b.tx), 0], up: [...b.up.map(x => x * b.ty), 0], sun: [...sun, 0], su: [...su, 0], sv: [...sv, 0], sunW: [...sunW, 0],
       L: [...L, 0], absorb: [...l.absorb, 0], scat: [...l.scat, l.mud ?? 0], floorA: [...(black ? l.darkA : l.floorA), 0], floorB: [...(black ? l.darkB : l.floorB), 0], solidTint: [...l.solidTint, 0], res: [this.rw, this.rh, 1 / this.rw, 1 / this.rh], ores: [this.w, this.h, 1 / this.w, 1 / this.h],
       jit: [halton(i, 2) - 0.5, halton(i, 3) - 0.5, 0, 0], pjit: [halton(i, 5) - 0.5, halton(i, 7) - 0.5, 0, 0], prect: r, prevVP: this.prevVP ?? M, gext, lext, margin: m, gy, h: f.h,
-      pix: 2 * b.ty / this.h, time: f.time, pn: o.pn, tile: l.tile, glass: l.glass, ripple: o.ripple, film: o.film /* m, waves on running films */, fine: o.fine, strip: o.strip, sheen: o.sheen /* slope of the ripples too fine to draw */, waterY: f.scene?.waterY ?? 0.4, lens: o.lens, focus: o.focus ?? this.camera.dist, cauBlend: this.reset ? 1 : o.cauBlend,
+      pix: 2 * b.ty / this.h, time: f.time, pn: o.pn, tile: l.tile, glass: l.glass, ripple: o.ripple, film: o.film /* m, waves on running films */, fine: o.fine, strip: o.strip, sheen: o.sheen /* slope of the ripples too fine to draw */, waterY: f.scene?.waterY ?? 0.4, lens: o.lens, focus: o.focus ?? this.camera.dist, cauBlend: this.reset ? 1 : this.fluid.small ? 1 - (1 - o.cauBlend) ** 2 : o.cauBlend,
       taa: o.taa, reset: +this.reset, exposure: o.exposure * (wood ? 0.86 : room ? 0.68 + 0.3 * (1 - Math.min(1, Math.max(0, (this.camera.dist - 1.2) / 3.3))) : black ? 2.1 : 1) /* darker in the bedroom while its lamps are in view */, contrast: o.contrast, sat: o.sat, sharp: o.sharp, foamK: f.cfg.foam ? o.foam * 26 : 0, frame: this.frame, nBodies: f.bodyCount, hasSolid: +(f.prims.length > 0), sea, seaY, wood, rim: f.rimCells * f.h, room, black, mblur: o.mblur, metal: +!!f.scene?.metal, simDt: Math.min(0.05, Math.max(0, f.time - (this.simT ?? f.time))) }); this.simT = f.time;
     this.V.upload(); this.prevVP = M;
     const ext = [[L[0] / 2 + m, L[2] / 2 + m], gext, [lext, lext]], tx = [2 * ext[0][0] / 2048, 2 * gext[0] / 1024, 2 * lext / 1024].map(v => v * this.half);
@@ -143,7 +143,8 @@ export class Renderer {
 
   render(enc) {
     const g = this.gpu, R = g.res, d8 = v => Math.ceil(v / 8); if (this.look.place !== this.place) this.setPlace(this.look.place); if (this.skyDirty !== false) this.bakeSky(); if (this.place === 'room' && this.room.passes < this.room.total && this.room.gather(6)) { if (this.room.passes % 40 === 0 || this.room.passes === this.room.total) { this.room.join(); this.light(); } } this.seaTop ??= 0.5; if (this.place === 'sea') this.ocean(enc); this.view();
-    if (this.opt.caustics) {
+    const now = this.fluid.frame, turn = now === this.seen ? this.frame : now; this.seen = now;
+    if (this.opt.caustics && (!this.fluid.small || this.reset || turn % 2 === 1)) { // phones: the light on the floor is new in every second frame, the one without density correction (fluid.js)
       const n = this.opt.pn; g.compute(enc, 'photons', p => p.run('caustics.photons', d8(n), d8(n)));
       this.maps.forEach((name, i) => {
         const pass = enc.beginRenderPass({ label: 'caustics', colorAttachments: [{ view: R[name + 'Raw'].view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }], timestampWrites: g.prof.slot('caustics') });

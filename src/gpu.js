@@ -295,7 +295,7 @@ class Profiler {
       for (let i = 0; i < n; i++) { const d = Number(t[i * 2 + 1] - t[i * 2]) / 1e6; if (d >= 0 && d < 1000) acc[labels[i]] = (acc[labels[i]] || 0) + d; }
       m.buf.unmap(); m.free = true;
       for (const k in acc) this.times[k] = this.times[k] === undefined ? acc[k] : this.times[k] * 0.9 + acc[k] * 0.1;
-      for (const k in this.times) if (!(k in acc)) delete this.times[k];
+      for (const k in this.times) if (!(k in acc) && (this.times[k] *= 0.9) < 0.002) delete this.times[k]; // some steps run every second frame: what is shown is the mean
     }).catch(() => { m.free = true; });
   }
 }

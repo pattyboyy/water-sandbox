@@ -1,5 +1,5 @@
-import { GPU } from './gpu.js'; import { Fluid, QUALITY } from './fluid.js'; import { Renderer, narrow } from './renderer.js'; import { SCENES } from './scenes.js'; import { buildUI, bindInput } from './ui.js'; import { Sound } from './sound.js'; import { pick, watcher } from './quality.js';
-const Q = new URLSearchParams(location.search), app = window.app = { paused: false, timeScale: 1, quality: 'high' };
+import { GPU } from './gpu.js'; import { Fluid, QUALITY } from './fluid.js'; import { Renderer, narrow } from './renderer.js'; import { SCENES } from './scenes.js'; import { buildUI, bindInput } from './ui.js'; import { Sound } from './sound.js'; import { pick, watcher } from './quality.js'; import { measure } from './speed.js';
+const Q = new URLSearchParams(location.search), app = window.app = { paused: false, timeScale: 1, quality: 'high', clock: { frames: 0, script: 0, longest: 0 } };
 const canvas = document.getElementById('view'), msg = document.getElementById('msg'), fail = t => { document.body.append(msg); msg.textContent = t; };
 /** A driver hiccup can take the graphics device away. Everything on it is gone then, so start over: at most twice a minute, and never in tests. */
 const retry = () => {
@@ -22,9 +22,14 @@ async function rejected(e) {
   const g = app.gpu; for (let i = 0; i < 120 && g.working.size; i++) { fail(`This browser rejects ${g.failed.size} of ${g.todo} shaders. Checking the others…`); await new Promise(r => setTimeout(r, 250)); }
   const why = new Map(); for (const [k, m] of g.failed) { const t = m.replace(/^WGSL /, '').replaceAll(k, '').replace(/^:\d+: /, '').trim(); why.set(t, [...(why.get(t) ?? []), k]); }
   const text = `${g.failed.size} of ${g.todo} shaders rejected\n\n` + [...why].map(([t, k]) => `${k.join(', ')}\n${t.slice(0, 420)}`).join('\n\n') + `` + about(g);
-  fail(''); const pre = document.createElement('pre'), copy = document.createElement('button'); pre.textContent = text; copy.textContent = 'Copy this report'; copy.onclick = () => app.copyReport(text, copy);
-  msg.className = 'report'; msg.append('This browser does not accept some parts of the simulation yet. Please send this report:', copy, pre); console.error(text); throw e;
+  report('This browser does not accept some parts of the simulation yet. Please send this report:', text); console.error(text); throw e;
 }
+/** A page of text over the simulation, with a button to copy it. */
+function report(title, text, close = false) {
+  fail(''); const pre = document.createElement('pre'), copy = document.createElement('button'), row = document.createElement('div'); pre.textContent = text; copy.textContent = 'Copy this report'; copy.onclick = () => app.copyReport(text, copy); row.append(copy);
+  if (close) { const x = document.createElement('button'); x.textContent = 'Close'; x.onclick = () => { msg.className = ''; msg.remove(); }; row.append(' ', x); } msg.className = 'report'; msg.append(title, row, pre);
+}
+app.measure = async () => { if (app.measuring) return; app.measuring = true; try { const text = await measure(app, fail); report('Where the time goes on this device:', text + about(app.gpu), true); return text; } finally { app.measuring = false; } };
 app.ready = (async () => {
   const gpu = app.gpu = await GPU.create(); gpu.onLost = i => { if (retry()) fail('The graphics card dropped the page. Starting again…'); else fail(`The GPU device was lost (${i.message || i.reason}). Reload the page to restart.`); };
   app.quality = pick(Q, gpu.adapter.info); const tooSlow = watcher(app.quality);
@@ -42,8 +47,8 @@ function loop(t) {
   if (app.gpu.lost) return; requestAnimationFrame(loop); const gap = t - lastRaf; lastRaf = t;
   if (gap > 1 && gap < 60 && pace.gaps.push(gap) >= 60) { pace.gaps.sort((a, b) => a - b); const one = pace.gaps.filter(g => g < pace.gaps[6] * 1.5); pace.hz = Math.min(500, 1000 * one.length / one.reduce((a, b) => a + b, 0)); pace.gaps.length = 0; pace.every = Math.max(1, Math.round(pace.hz / pace.target)); }
   if (++pace.n < pace.every || pace.inflight >= 2) return; pace.n = 0;
-  const dt = Math.min(0.1, (t - last) / 1000 || 1 / 60); last = t; sm += (Math.min(dt, 1 / 40) - sm) * 0.12; app.fps = 1 / (1 / (app.fps || 60) * 0.95 + dt * 0.05); // physics follows a smoothed clock; the step is capped so slow frames cannot explode
-  app.tick(Math.max(sm, 1 / 400) * app.timeScale); pace.inflight++; app.gpu.device.queue.onSubmittedWorkDone().finally(() => pace.inflight--); if (--pace.wait <= 0) adapt();
+  const dt = Math.min(0.1, (t - last) / 1000 || 1 / 60); last = t; sm += (Math.min(dt, app.fluid.small ? 1 / 30 : 1 / 40) - sm) * 0.12; app.fps = 1 / (1 / (app.fps || 60) * 0.95 + dt * 0.05); // physics follows a smoothed clock; the step is capped so slow frames cannot explode
+  const c = app.clock, t0 = performance.now(); app.tick(Math.max(sm, 1 / 400) * app.timeScale); c.script += performance.now() - t0; c.frames++; c.longest = Math.max(c.longest, dt * 1000); pace.inflight++; app.gpu.device.queue.onSubmittedWorkDone().finally(() => pace.inflight--); if (--pace.wait <= 0) adapt();
 }
 function adapt() {
   const r = app.renderer, o = r.opt, T = app.gpu.prof.times, all = Object.values(T).reduce((a, b) => a + b, 0), px = (T.trace ?? 0) + (T.spray ?? 0); pace.wait = 8; if (!px) return;

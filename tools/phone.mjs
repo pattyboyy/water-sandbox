@@ -5,7 +5,7 @@ const touch = (type, ...p) => b.send('Input.dispatchTouchEvent', { type, touchPo
 const shot = async n => { if (out) writeFileSync(out.replace('.png', `-${n}.png`), await b.screenshot()); };
 try {
   await b.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 760, deviceScaleFactor: 3, mobile: true }); await b.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-  await b.navigate(`http://127.0.0.1:${s.address().port}/?without=subgroups,float32-filterable`); await wait(500); await b.evaluate('app.ready'); await wait(2500);
+  await b.navigate(`http://127.0.0.1:${s.address().port}/?without=subgroups,float32-filterable`); for (let i = 0; i < 60 && !(await b.evaluate('!!window.app?.ready')); i++) await wait(250); await b.evaluate('app.ready'); await wait(2500);
   ok('starts with the phone size', await b.evaluate('app.quality') === 'mini', await b.evaluate('app.quality + ", picture " + app.renderer.w + " x " + app.renderer.h')); await shot('start');
   ok('nothing wider than the screen', await b.evaluate(`[...document.querySelectorAll('footer, footer *, #menu, #hud')].filter(e => e.offsetParent).every(e => { const r = e.getBoundingClientRect(); return r.left >= -1 && r.right <= 391; })`));
   await tap('Floating toys'); await wait(1200); ok('a tap changes the scene', await b.evaluate('app.sceneId') === 'pool', await b.evaluate('app.sceneId'));
