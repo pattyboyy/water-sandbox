@@ -32,15 +32,22 @@ fn moved(w: vec3f) -> vec4f {
   if (ws < 0.1) { return vec4f(0.0); } s /= ws; let sp = length(s); return vec4f(s * V.simDt * smoothstep(0.4, 1.3, sp), sp);
 }
 fn onScreen(w: vec3f) -> vec2f { let r = w - V.eye.xyz; return vec2f(dot(r, V.right.xyz) / dot(V.right.xyz, V.right.xyz), dot(r, V.up.xyz) / dot(V.up.xyz, V.up.xyz)) / max(dot(r, V.fwd.xyz), 0.05) * vec2f(0.5, -0.5) + 0.5; }
+//#if COARSE
+// Phones trace a quarter of the pixels. There the past often does not fit what splashes now, and pixels that got a ray in this frame stood out from those that did not: a checkerboard on fast foam and drops.
+// So the past is held to the colours right beside the pixel, gives way where it does not fit, and a frame that counts for much is taken smoothly.
+const NARROW = 0.9; const SLACK = 1.0; const MISFIT = 0.5; const SMOOTH = 0.7;
+//#else
+const NARROW = 0.0; const SLACK = 1.25; const MISFIT = 0.0; const SMOOTH = 0.0;
+//#endif
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
   let os = vec2f(textureDimensions(out)); if (any(vec2f(g.xy) >= os)) { return; } let uv = (vec2f(g.xy) + 0.5) / os; let is = V.res.xy; // the traced part of the buffer
-  let sp = uv * is - V.jit.xy; let ip = vec2i(floor(sp)); var m1 = vec3f(0.0); var m2 = vec3f(0.0); var cur = vec3f(0.0); var ws = 0.0; var near = 1e9; var wmax = 0.0;
+  let sp = uv * is - V.jit.xy; let ip = vec2i(floor(sp)); var m1 = vec3f(0.0); var m2 = vec3f(0.0); var cur = vec3f(0.0); var ws = 0.0; var wn = 0.0; var near = 1e9; var wmax = 0.0;
   var layers = 0.0; for (var k = 0; k < 5; k++) { layers += 0.2 * step(textureLoad(srcT, clamp(ip + vec2i(k / 3, k % 3 - 1) * vec2i(k % 2 * 2 - 1, 1), vec2i(0), vec2i(is) - 1), 0).y, -0.5); } let sharp = mix(2.3, 0.75, layers); // softer where several layers of water leave dotted lines
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let q = clamp(ip + vec2i(x, y), vec2i(0), vec2i(is) - 1); let c = enc(textureLoad(src, q, 0).rgb); m1 += c; m2 += c * c; near = min(near, textureLoad(srcT, q, 0).x);
-    let d = vec2f(ip + vec2i(x, y)) + 0.5 - sp; let w = exp(-dot(d, d) * sharp); cur += c * w; ws += w; wmax = max(wmax, w);
+    let q = clamp(ip + vec2i(x, y), vec2i(0), vec2i(is) - 1); let c = enc(textureLoad(src, q, 0).rgb); near = min(near, textureLoad(srcT, q, 0).x);
+    let d = vec2f(ip + vec2i(x, y)) + 0.5 - sp; let w = exp(-dot(d, d) * sharp); cur += c * w; ws += w; wmax = max(wmax, w); let wq = exp(-dot(d, d) * NARROW); m1 += c * wq; m2 += c * c * wq; wn += wq;
   } }
-  cur /= ws; m1 /= 9.0; var sd = sqrt(max(m2 / 9.0 - m1 * m1, vec3f(0.0)));
+  cur /= ws; m1 /= wn; var sd = sqrt(max(m2 / wn - m1 * m1, vec3f(0.0)));
   let nd = (uv * 2.0 - 1.0) * vec2f(1.0, -1.0); let wp = V.eye.xyz + normalize(V.fwd.xyz + V.right.xyz * nd.x + V.up.xyz * nd.y) * near;
   var mv = moved(wp); var bh = u32(abs(textureLoad(srcT, clamp(ip, vec2i(0), vec2i(is) - 1), 0).y)); if (bh == 1u) { bh = 0u; } if (bh > 1u && bh < 256u) { mv = vec4f(0.0, -f32(bh - 2u) / 200.0 * V.simDt, 0.0, 0.0); bh = 0u; } /* a drop on the glass goes its own way, whatever moves behind it */
   // A floating object carries its own pixels along. Without this its edges and colours started over in every frame and showed the coarse grid of the traced picture.
@@ -60,9 +67,9 @@ fn onScreen(w: vec3f) -> vec2f { let r = w - V.eye.xyz; return vec2f(dot(r, V.ri
   }
   let pc = V.prevVP * vec4f(wp - mv.xyz, 1.0); let pu = pc.xy / pc.w * vec2f(0.5, -0.5) + 0.5; var o = cur;
   if (V.reset < 0.5 && pc.w > 0.0 && all(pu > vec2f(0.0)) && all(pu < vec2f(1.0))) {
-    var h = enc(catmull(pu, os)); let e = sd * 1.25 + 0.002; let d = h - m1; let k = max(abs(d.x) / e.x, max(abs(d.y) / e.y, abs(d.z) / e.z)); if (k > 1.0) { h = m1 + d / k; }
+    var h = enc(catmull(pu, os)); let e = sd * SLACK + 0.002; let d = h - m1; let k = max(abs(d.x) / e.x, max(abs(d.y) / e.y, abs(d.z) / e.z)); if (k > 1.0) { h = m1 + d / k; }
     // ripples on fast water look new in every frame: blending with the past would only wash them out
-    o = mix(h, cur, clamp(max(V.taa * mix(0.6, 1.4, wmax), 0.6 * smoothstep(0.7, 2.4, mv.w)), 0.02, 1.0));
+    let al = clamp(max(max(V.taa * mix(0.6, 1.4, wmax), 0.6 * smoothstep(0.7, 2.4, mv.w)), MISFIT * smoothstep(0.8, 2.0, k)), 0.02, 1.0); o = mix(h, mix(cur, m1, SMOOTH * smoothstep(0.1, 0.4, al)), al);
   }
   textureStore(out, g.xy, vec4f(dec(o), 1.0));
 }

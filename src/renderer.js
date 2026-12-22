@@ -54,7 +54,7 @@ export class Renderer {
     const add = { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, over = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' };
     const load = (f, o) => g.load(f, { ...o, alias }), draw = (k, b) => g.renderPipeline(k, { targets: [b ? { format: 'rgba16float', blend: { color: b, alpha: b } } : { format: this.format }] });
     // The path tracer takes longest by far, so it goes first.
-    await Promise.all([this.setPlace(this.look.place), load('sky.wgsl', this.fluid.small ? { only: ['studio', 'irradiance', 'mip', 'noise'] } : {}), load('caustics.wgsl'), load('splat.wgsl').then(() => draw('splat.splat', add)), load('post.wgsl').then(() => draw('post.present')),
+    await Promise.all([this.setPlace(this.look.place), load('sky.wgsl', this.fluid.small ? { only: ['studio', 'irradiance', 'mip', 'noise'] } : {}), load('caustics.wgsl'), load('splat.wgsl').then(() => draw('splat.splat', add)), load('post.wgsl', { extra: { COARSE: this.fluid.small } }).then(() => draw('post.present')),
       load('spray.wgsl').then(() => Promise.all(['spray.draw', 'spray.drops', 'spray.spill'].map(k => draw(k, over)))), load('spill.wgsl'), ...(this.fluid.small ? [] : [load('ocean.wgsl'), load('ocean.wgsl', { variant: 'COL', only: ['fft'] })])]);
     const enc = g.device.createCommandEncoder();
     g.compute(enc, 'init', p => { p.run('sky.noise', 128, 128, 1, { out: g.mipView(R.noiseTex, 0) }); this.mips(p, R.noiseTex); }); g.device.queue.submit([enc.finish()]);
