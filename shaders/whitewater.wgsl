@@ -29,6 +29,15 @@ fn ph(q: vec3f) -> f32 { return textureSampleLevel(phiTex, smp, vec3f(q.x, selec
   }
 }
 //#kernel move
+//#if TEX
+//#use P:u wpos:rw wvel:rw velT:t phiTex:t solidTex:t smp:s WH:a sprayIdx:rw foamIdx:rw gDrop:rw GN:a
+// One component from a picture of the grid, blended by the texture unit. There is nothing beyond the last face, except above the glass.
+fn look(t: texture_3d<f32>, p: vec3f, a: u32) -> f32 {
+  var q = p; q[a] += 0.5; let s = textureSampleLevel(t, smp, q / Nf, 0.0);
+  return s[a] * select(1.0, 1.0 - clamp(p[a] - f32(N[a] - 1), 0.0, 1.0), a == 1u || p.y - 0.5 < P.rim);
+}
+fn velAt(p: vec3f) -> vec3f { return vec3f(look(velT, p, 0u), look(velT, p, 1u), look(velT, p, 2u)); }
+//#else
 //#use P:u wpos:rw wvel:rw gridU:r phiTex:t solidTex:t smp:s WH:a sprayIdx:rw foamIdx:rw gDrop:rw GN:a
 fn velAt(p: vec3f) -> vec3f {
   var r: vec3f;
@@ -39,6 +48,7 @@ fn velAt(p: vec3f) -> vec3f {
     r[a] = s;
   } return r;
 }
+//#endif
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= u32(MAXW)) { return; } var q = wpos[i]; if (q.w <= 0.0) { return; }
   var p = q.xyz; var v = wvel[i]; let dt = P.frameDt; let away = any(p.xz < vec2f(0.0)) || any(p.xz > Nf.xz) || p.y > Nf.y; let ps = vec3f(p.x, select(p.y, min(p.y, Nf.y - 4.0), P.open > 0u), p.z); /* water is handed over near the open top, so the last cells look like those below */ var f = textureSampleLevel(phiTex, smp, ps / Nf, 0.0).x; if (away) { f = 1.0; }

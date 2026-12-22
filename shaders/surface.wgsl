@@ -248,8 +248,8 @@ fn one(c: vec3i) {
 var<workgroup> box: array<f32, 1728>;
 fn cell(k: u32, n: u32) -> vec3i { return vec3i(vec3u(k % n, (k / n) % n, k / (n * n))); }
 fn even(c: vec3i, lo3: vec3i, hi3: vec3i) -> f32 {
-  let p = box[c.x + 12 * (c.y + 12 * c.z)]; if (p > 2.4 || p < -1.6) { return p; } var s = 0.0; var lo = 9.0;
-  for (var k = 0; k < 27; k++) { let o = vec3i(k % 3, (k / 3) % 3, k / 9) - 1; let n = clamp(c + o, lo3, hi3); let q = box[n.x + 12 * (n.y + 12 * n.z)]; s += q * f32((2 - abs(o.x)) * (2 - abs(o.y)) * (2 - abs(o.z))); lo = min(lo, q); }
+  let p = box[c.x + 12 * (c.y + 12 * c.z)]; if (p > 2.4 || p < -1.6) { return p; } var s = 0.0; var lo = 9.0; let a = max(c - 1, lo3); let b = min(c + 1, hi3); let Y = vec3i(a.y, c.y, b.y) * 12; let Z = vec3i(a.z, c.z, b.z) * 144; let g = vec3f(1.0, 2.0, 1.0);
+  for (var z = 0; z < 3; z++) { for (var y = 0; y < 3; y++) { let r = Y[y] + Z[z]; let q = vec3f(box[r + a.x], box[r + c.x], box[r + b.x]); s += dot(q, g) * g[y] * g[z]; lo = min(lo, min(q.x, min(q.y, q.z))); } }
   return mix(p, s / 64.0, smoothstep(-0.35, -0.85, lo));
 }
 @compute @workgroup_size(8, 8, 1) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) l: u32) {

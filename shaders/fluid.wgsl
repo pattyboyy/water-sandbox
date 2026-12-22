@@ -484,8 +484,11 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
 //#use bandTiles:r src:r:vec4f dst:rw:vec4f
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
   let c = tileBase(bandTiles[wid.x]) + vec3i(lid); if (!inb(c)) { return; }
-  let i = idx(c); let s = src[i]; var ok = bitcast<u32>(s.w); 
-  if ((ok & 7u) == 7u) { dst[i] = s; return; }
+  let i = idx(c); let s = src[i]; var ok = bitcast<u32>(s.w);
+  //#if LATER
+  if ((ok & 0x207u) == 7u) { return; } // known for longer than one round: the round before last left it in dst
+  //#endif
+  if ((ok & 7u) == 7u) { dst[i] = vec4f(s.xyz, bitcast<f32>(ok & 0x1ffu)); return; }
   var acc = vec3f(0.0); var w = vec3f(0.0); let st = vec3u(1u, u32(NX), u32(NX * NY));
   for (var a = 0; a < 3; a++) {
     if (c[a] > 0) { let q = src[i - st[a]]; let m = vec3f((vec3u(bitcast<u32>(q.w)) >> vec3u(0u, 1u, 2u)) & vec3u(1u)); acc += q.xyz * m; w += m; }
@@ -500,15 +503,16 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
     //#endif
     else { u[a] = 0.0; }
   }
-  dst[i] = vec4f(u, bitcast<f32>(ok & 0x1c7u));
+  if ((ok & 7u) == 7u) { ok |= 0x200u; } // new in this round
+  dst[i] = vec4f(u, bitcast<f32>(ok & 0x3c7u));
 }
 //#kernel constrain
-//#use P:u bandTiles:r flags:r solidTex:t smp:s src:r:vec4f dst:rw:vec4f
+//#use P:u bandTiles:r flags:r solidTex:t smp:s gridU:rw
 // Free-slip inside static solids: keep extrapolated tangential flow, drop flow into the wall.
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
   let c = tileBase(bandTiles[wid.x]) + vec3i(lid); if (!inb(c)) { return; }
-  let i = idx(c); var u = src[i]; let am = frac3(flags[i]);
-  if (all(am > vec3f(0.0)) || ((flags[i] >> 24u) & NEARBODY) != 0u) { dst[i] = u; return; }
+  let i = idx(c); let am = frac3(flags[i]);
+  if (all(am > vec3f(0.0)) || ((flags[i] >> 24u) & NEARBODY) != 0u) { return; } var u = gridU[i];
   let q = (vec3f(c) + 0.5) / Nf; let e = 1.0 / Nf;
   var n = vec3f(textureSampleLevel(solidTex, smp, q + vec3f(e.x, 0, 0), 0.0).x - textureSampleLevel(solidTex, smp, q - vec3f(e.x, 0, 0), 0.0).x,
     textureSampleLevel(solidTex, smp, q + vec3f(0, e.y, 0), 0.0).x - textureSampleLevel(solidTex, smp, q - vec3f(0, e.y, 0), 0.0).x,
@@ -516,13 +520,29 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
   if (dot(n, n) > 1e-8 && textureSampleLevel(solidTex, smp, q, 0.0).x < 1.0) {
     n = normalize(n); let d = dot(u.xyz, n);
     for (var a = 0; a < 3; a++) { if (am[a] <= 0.0 && c[a] > 0) { u[a] -= min(d, 0.0) * n[a]; } }
+    gridU[i] = u;
   }
-  dst[i] = u;
 }
 
 // ============================== grid -> particles =========================================
+//#kernel blend
+//#use P:u bandTiles:r gridU:r gridU0:r velT:w difT:w
+// Phones: the grid as pictures, for everything that only has to know where the water goes: velocity (and whether the grid knows it), and what this step changed.
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  let c = tileBase(bandTiles[wid.x]) + vec3i(lid); if (!inb(c)) { return; }
+  let i = idx(c); let u = gridU[i]; textureStore(velT, c, vec4f(u.xyz, select(0.0, 1.0, (bitcast<u32>(u.w) & 7u) == 7u))); textureStore(difT, c, vec4f(u.xyz - gridU0[i].xyz, 0.0));
+}
 //#kernel g2p
+//#if TEX
+//#use P:u CT:u:vec4u pos:rw vel:rw aff:rw gridU:r velT:t difT:t bodies:u outP:rw OH:a solidTex:t cohT:t smp:s
+// One component from a picture of the grid, blended by the texture unit; its fourth channel; and the share of faces that exist: there is none beyond the last, except above the glass.
+fn look(t: texture_3d<f32>, p: vec3f, a: u32) -> vec3f {
+  var q = p; q[a] += 0.5; let s = textureSampleLevel(t, smp, q / Nf, 0.0);
+  let there = select(1.0, 1.0 - clamp(p[a] - f32(N[a] - 1), 0.0, 1.0), a == 1u || p.y - 0.5 < P.rim); return vec3f(s[a] * there, s.w, there);
+}
+//#else
 //#use P:u CT:u:vec4u pos:rw vel:rw aff:rw gridU:r gridU0:r bodies:u outP:rw OH:a solidTex:t cohT:t smp:s
+//#endif
 struct Smp { v: f32, g: vec3f, v0: f32, wet: f32 };
 fn comp(p: vec3f, a: u32) -> Smp { // value, gradient (per cell) and pre-force value of one component
   var g = p - 0.5; g[a] = p[a]; let b = floor(g); let f = g - b; let bi = vec3i(b); var s: Smp;
@@ -530,7 +550,10 @@ fn comp(p: vec3f, a: u32) -> Smp { // value, gradient (per cell) and pre-force v
     let o = vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); let n = bi + vec3i(o); if (n[a] >= N[a] && (a == 1u || f32(n.y) < P.rim)) { continue; }
     let i = idx(clamp(n, vec3i(0), N - 1)); let U = gridU[i]; let u = U[a]; let of3 = vec3f(o);
     let w = mix(1.0 - f, f, of3); let sg = of3 * 2.0 - 1.0; let ww = w.x * w.y * w.z;
-    s.v += ww * u; s.v0 += ww * gridU0[i][a]; s.wet += ww * f32((bitcast<u32>(U.w) >> (6u + a)) & 1u);
+    //#if !TEX
+    s.v0 += ww * gridU0[i][a];
+    //#endif
+    s.v += ww * u; s.wet += ww * f32((bitcast<u32>(U.w) >> (6u + a)) & 1u);
     s.g += u * sg * vec3f(w.y * w.z, w.x * w.z, w.x * w.y);
   }
   return s;
@@ -539,6 +562,9 @@ fn comp(p: vec3f, a: u32) -> Smp { // value, gradient (per cell) and pre-force v
 fn velAt(p: vec3f, def: vec3f) -> vec3f {
   var r: vec3f;
   for (var a = 0u; a < 3u; a++) {
+    //#if TEX
+    let t = look(velT, p, a); if (t.y > 0.995) { r[a] = t.x + (1.0 - t.z) * def[a]; continue; }
+    //#endif
     var g = p - 0.5; g[a] = p[a]; let b = floor(g); let f = g - b; let bi = vec3i(b); var s = 0.0; var ws = 0.0;
     for (var k = 0u; k < 8u; k++) {
       let o = vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); let n = bi + vec3i(o); if (n[a] >= N[a] && (a == 1u || f32(n.y) < P.rim)) { continue; }
@@ -553,7 +579,12 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
   let i = g.x; if (i >= CT[0]) { return; }
   let p0 = pos[i]; var p = p0.xyz; if (p.x < 0.0) { return; }
   let sx = comp(p, 0u); let sy = comp(p, 1u); let sz = comp(p, 2u);
-  let pic = vec3f(sx.v, sy.v, sz.v); let old = vec3f(sx.v0, sy.v0, sz.v0);
+  let pic = vec3f(sx.v, sy.v, sz.v);
+  //#if TEX
+  let old = pic - vec3f(look(difT, p, 0u).x, look(difT, p, 1u).x, look(difT, p, 2u).x);
+  //#else
+  let old = vec3f(sx.v0, sy.v0, sz.v0);
+  //#endif
   var v = pic + P.flip * (vel[i].xyz - old);
   // Water that left the bulk (no pressure on the faces around it) is ballistic: averaging it on the grid would make
   // droplets drag each other along and slowly pump energy into them.
@@ -598,6 +629,12 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
   if (P.sink.w > 0.0) { // axis-aligned outlet
     if (all(abs(p - P.sink.xyz) < P.sinkExt.xyz)) { pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return; }
   }
+  //#if TEX
+  { // for fluid.js, watch: is it at the open top or the rim, or will it be in a tenth of a second?
+    let f = p + v * 0.1 / P.h; let a = min(min(p.x, Nf.x - p.x), min(p.z, Nf.z - p.z)); let b = min(min(f.x, Nf.x - f.x), min(f.z, Nf.z - f.z));
+    if (max(p.y, f.y) > Nf.y - 6.5 || (p.y > P.rim - 1.0 && a < 2.5) || (f.y > P.rim - 1.0 && b < 2.5)) { if (atomicLoad(&OH[8]) == 0u) { atomicStore(&OH[8], 1u); } }
+  }
+  //#endif
   let ap = (1.0 - P.affDamp) * (1.0 - free);
   pos[i] = vec4f(p, p0.w); vel[i] = vec4f(v, sz.g.z * ap);
   aff[i] = vec4u(pack2x16float(sx.g.xy * ap), pack2x16float(vec2f(sx.g.z, sy.g.x) * ap), pack2x16float(sy.g.yz * ap), pack2x16float(sz.g.xy * ap));

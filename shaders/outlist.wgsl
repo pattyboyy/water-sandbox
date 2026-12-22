@@ -8,25 +8,17 @@ fn brick(q: vec3f) -> i32 { let b = vec3i(floor(q / 8.0)) + QOb; if (any(b < vec
 // Dispatch size for everything that goes through the drops in flight.
 @compute @workgroup_size(1) fn main() { outArgs[0] = (min(OH[5], u32(MAXO)) + 255u) / 256u; outArgs[1] = 1u; outArgs[2] = 1u; }
 //#kernel edge
-//#if AHEAD
-//#use P:u CT:r pos:r vel:r edgeP:rw QA:a
-//#else
 //#use P:u CT:r pos:r edgeP:rw QA:a
-//#endif
 // Water still in the tank but next to its open top or rim: it shapes the first cells outside. The solver hands water over
 // a little below the top, so the outer surface takes over four cells further down, where both are complete.
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= CT[0]) { return; } let p = pos[i].xyz; if (p.x < 0.0) { return; }
-//#if AHEAD
-  // Phones leave out all that follows while no water is near the rim (fluid.js, watch). They learn of it some frames late, so ask where the flight leads in a tenth of a second.
-  let f = p + vel[i].xyz * 0.1 / P.h; if (f.y > Nf.y - 6.5 || (f.y > P.rim - 1.0 && min(min(f.x, Nf.x - f.x), min(f.z, Nf.z - f.z)) < 2.5)) { if (atomicLoad(&QA[15]) == 0u) { atomicStore(&QA[15], 1u); } }
-//#endif
   let d = min(min(p.x, Nf.x - p.x), min(p.z, Nf.z - p.z)); if (p.y < Nf.y - 6.5 && (p.y < P.rim - 1.0 || d > 2.5)) { return; }
   let j = atomicAdd(&QA[0], 1u); if (j < u32(MAXE)) { edgeP[j] = vec4f(p * 2.0, 0.0); }
 }
 //#kernel both
 //#use OH:r QA:r outArgs:rw
-@compute @workgroup_size(1) fn main() { outArgs[4] = (min(OH[5], u32(MAXO)) + min(QA[0], u32(MAXE)) + 255u) / 256u; outArgs[5] = 1u; outArgs[6] = 1u; outArgs[7] = QA[15]; }
+@compute @workgroup_size(1) fn main() { outArgs[4] = (min(OH[5], u32(MAXO)) + min(QA[0], u32(MAXE)) + 255u) / 256u; outArgs[5] = 1u; outArgs[6] = 1u; outArgs[7] = OH[8]; }
 //#kernel tally
 //#use P:u OH:r outP:r edgeP:r QA:r QC:a
 fn item(i: u32) -> vec4f { // drops in flight, then tank water that stands above the handover height; w < 0: skip

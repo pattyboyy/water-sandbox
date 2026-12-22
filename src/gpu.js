@@ -200,13 +200,13 @@ export class GPU {
   async lane() { if (this.busy >= this.lanes) await new Promise(r => this.queue.push(r)); else this.busy++; return () => { const next = this.queue.shift(); if (next) next(); else this.busy--; }; }
 
   /** Compile every kernel in a file. `variant` adds boolean defines and suffixes the kernel names; `alias` gives a texture, or its name, to stand in for a per-pass one. */
-  async load(file, { variant = null, only = null, extra = {}, alias = null } = {}) {
+  async load(file, { variant = null, only = null, except = null, extra = {}, alias = null } = {}) {
     const defs = { ...this.defs, SUBGROUPS: this.device.features.has('subgroups'), ...extra, ...(variant ? { [variant]: true } : {}) };
     const text = await this.preprocess(file, defs);
     const [prelude, ...parts] = text.split(/^\s*\/\/#kernel\s+/m);
     const ns = file.replace('.wgsl', '');
     await Promise.all(parts.map(async part => {
-      const name = part.match(/^\S+/)[0]; if (only && !only.includes(name)) return;
+      const name = part.match(/^\S+/)[0]; if ((only && !only.includes(name)) || except?.includes(name)) return;
       const body = part.slice(name.length);
       const use = [...body.matchAll(/^\s*\/\/#use\s+(.*)$/mg)].flatMap(m => m[1].trim().split(/\s+/));
       const key = `${ns}.${name}${variant ? '@' + variant : ''}`; this.todo = (this.todo ?? 0) + 1; this.done ??= 0;

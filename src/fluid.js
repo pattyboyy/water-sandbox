@@ -68,6 +68,7 @@ export class Fluid {
     }
     const F = this.fdims = dims.map(v => v * 2);
     gpu.texture('solidTex', 'r16float', F); gpu.texture('sA', 'rgba16float', F); gpu.texture('sB', 'rgba16float', F); gpu.res.cohT = gpu.res.sB; /* where the last frame's water lay: fluid.g2p */
+    gpu.texture('velT', 'rgba16float', small ? dims : [4, 4, 4]); gpu.texture('difT', 'rgba16float', small ? dims : [4, 4, 4]); // fluid.blend
     gpu.texture('phiTex', 'r16float', F); gpu.texture('phiTmp', 'r16float', F); gpu.texture('phiO', 'r16float', [160, 160, this.maxQ / 256 * 10]); gpu.texture('foamTex', 'r16float', F); gpu.texture('wetTex', 'rgba16float', px([1024, 768])); gpu.texture('wetTmp', 'rgba16float', px([1024, 768])); gpu.texture('dampTex', 'rgba8unorm', dims); gpu.texture('pudTex', 'rgba16float', px([4 * dims[0], 4 * dims[2]])); gpu.texture('paneTex', 'rg16float', px([4 * (dims[0] + dims[2]), dims[1]])); gpu.texture('bodyDamp', 'rgba8unorm', px([48 * 24, 48])); gpu.texture('cloudTex', 'rg16float', [96, 64, 64]); gpu.texture('mistTex', 'r16float', F.map(v => v / 4));
     const RT = GPUTextureUsage; const fm = small ? 1024 : 3072; /* 3 mm: a phone never comes closer */ gpu.texture('foamMap', 'rgba16float', [fm, Math.round(fm * dims[2] / dims[0])], { usage: RT.STORAGE_BINDING | RT.TEXTURE_BINDING, mips: 5 });
     { const s = [1024 / half, Math.round(1024 / half * dims[2] / dims[0])], q = [2048 / half, Math.round(2048 / half * dims[2] / dims[0])]; gpu.texture('foamSp', 'rgba16float', q, { usage: RT.RENDER_ATTACHMENT | RT.TEXTURE_BINDING }); gpu.texture('flowA', 'rgba16float', s); gpu.texture('flowB', 'rgba16float', s); gpu.texture('laceTex', 'rgba16float', [1024, 1024], { mips: 9 }); gpu.texture('boilTex', 'rgba16float', [512, 512]); gpu.texture('topTex', 'rgba16float', [dims[0], dims[2]]); gpu.texture('foamQA', 'rgba16float', q); gpu.texture('foamQB', 'rgba16float', q); }
@@ -82,14 +83,14 @@ export class Fluid {
     // Everything at once: the first start has to compile all of it, and taking turns doubled the wait.
     // `out`/`src` need a representative texture when layouts are declared.
     const g = this.gpu, R = g.res, add = { srcFactor: 'one', dstFactor: 'one', operation: 'add' };
-    await Promise.all([g.load('fluid.wgsl'), ...(this.small ? [g.load('fluid.wgsl', { variant: 'LIST', only: ['wipe'] })] : []), g.load('fluid.wgsl', { variant: 'DENS', only: ['project'] }), g.load('fluid.wgsl', { variant: 'GHOST', only: ['classify', 'setup', 'project'] }), g.load('fluid.wgsl', { variant: 'FIRST', only: ['extrapolate'] }), g.load('mg.wgsl'),
+    await Promise.all([g.load('fluid.wgsl', { except: this.small ? ['g2p'] : ['blend'] }), ...(this.small ? [g.load('fluid.wgsl', { variant: 'LIST', only: ['wipe'] }), g.load('fluid.wgsl', { variant: 'TEX', only: ['g2p'] }), g.load('whitewater.wgsl', { variant: 'TEX', only: ['move'] })] : []), g.load('fluid.wgsl', { variant: 'DENS', only: ['project'] }), g.load('fluid.wgsl', { variant: 'GHOST', only: ['classify', 'setup', 'project'] }), g.load('fluid.wgsl', { variant: 'FIRST', only: ['extrapolate'] }), g.load('fluid.wgsl', { variant: 'LATER', only: ['extrapolate'] }), g.load('mg.wgsl'),
       g.load('mg.wgsl', { variant: 'LEVEL0' }), g.load('mg.wgsl', { variant: 'ALPHA', only: ['reduce'] }), g.load('mg.wgsl', { variant: 'BETA', only: ['reduce'] }),
       g.load('bodies.wgsl'), ...(this.small ? [] /* lite.wgsl draws neither drops nor puddles */ : [g.load('cling.wgsl'), g.load('glass.wgsl', { alias: { paneOut: 'paneTex' } }), g.load('puddle.wgsl', { alias: { out: 'pudTex' } }), g.load('damp.wgsl', { only: ['bodies'], alias: { out: 'bodyDamp' } })]), g.load('solids.wgsl', { alias: { out: 'solidTex' } }),
       g.load('surface.wgsl', { only: ['bin', 'brickDist', ...(this.small ? [] : ['args', 'gather', 'blur'])], alias: { out: 'sA', src: 'sB' } }),
       g.load('surface.wgsl', { only: ['drops', 'dropsEnd', 'mist', ...(this.small ? [] : ['phiClear', 'phi', 'smooth', 'bricks'])], alias: { out: 'phiTex', src: 'sA', phiT: 'phiTex', phiQi: 'phiQ' } }),
       ...(this.small ? [g.load('surface.wgsl', { variant: 'BLOCKS', only: ['look', 'kind', 'gather', 'blur3'], alias: { out: 'sA', src: 'sB' } }), g.load('surface.wgsl', { variant: 'BLOCKS', only: ['phi', 'smooth2', 'bricks'], alias: { out: 'phiTex', src: 'sA', phiQi: 'phiQ' } })] : []),
-      g.load('outlist.wgsl', { alias: { src: 'outTmp', dst: 'outIdx' } }), ...(this.small ? [g.load('outlist.wgsl', { variant: 'AHEAD', only: ['edge'] })] : []), g.load('outer.wgsl', { alias: { out: 'phiO', fldI: 'fldQ', fldO: 'fldQ2', phiQi: 'phiQ', phiQo: 'phiQ2' } }),
-      g.load('whitewater.wgsl', { alias: { out: 'foamTex' } }).then(() => g.renderPipeline('whitewater.lace', { targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] })),
+      g.load('outlist.wgsl', { alias: { src: 'outTmp', dst: 'outIdx' } }), g.load('outer.wgsl', { alias: { out: 'phiO', fldI: 'fldQ', fldO: 'fldQ2', phiQi: 'phiQ', phiQo: 'phiQ2' } }),
+      g.load('whitewater.wgsl', { except: this.small ? ['move'] : [], alias: { out: 'foamTex' } }).then(() => g.renderPipeline('whitewater.lace', { targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] })),
       g.load('damp.wgsl', { only: ['solid'], alias: { out: 'dampTex' } }), g.load('foam.wgsl', { alias: { laceIn: 'laceTex', foamIn: 'foamMap' } })]);
     { const e = g.device.createCommandEncoder(), t = R.laceTex; g.compute(e, 'init', p => { p.run('foam.lace', 128, 128, 1, { laceTex: g.mipView(t, 0) }); p.run('foam.boil', 64, 64); for (let m = 1; m < t.mips; m++) p.run('foam.mip', Math.ceil((1024 >> m) / 8), Math.ceil((1024 >> m) / 8), 1, { laceIn: g.mipView(t, m - 1), laceTex: g.mipView(t, m) }); }); g.device.queue.submit([e.finish()]); }
   }
@@ -261,19 +262,19 @@ export class Fluid {
     });
     g.compute(enc, 'project', p => {
       p.ind(G ? 'fluid.project@GHOST' : 'fluid.project', R.tileArgs, 112, { x: R.prs });
-      for (let i = 0; i < 4; i++) p.ind(G && !i ? 'fluid.extrapolate@FIRST' : 'fluid.extrapolate', R.tileArgs, 112, i & 1 ? { src: R.gridU2, dst: R.gridU } : { src: R.gridU, dst: R.gridU2 });
-      if (this.prims.length) { p.ind('fluid.constrain', R.tileArgs, 112, { src: R.gridU, dst: R.gridU2 }); [R.gridU, R.gridU2] = [R.gridU2, R.gridU]; }
+      for (let i = 0; i < 4; i++) p.ind(i ? 'fluid.extrapolate@LATER' : G ? 'fluid.extrapolate@FIRST' : 'fluid.extrapolate', R.tileArgs, 112, i & 1 ? { src: R.gridU2, dst: R.gridU } : { src: R.gridU, dst: R.gridU2 });
+      if (this.prims.length) p.ind('fluid.constrain', R.tileArgs, 112);
     });
     if (this.bodyCount) {
       enc.clearBuffer(R.bodyAcc.buf); enc.copyBufferToBuffer(R.bodies.buf, 0, R.bodies0.buf, 0, R.bodies.size);
       g.compute(enc, 'bodies', p => { p.ind('bodies.force', R.tileArgs, 0, { x: R.prs }); p.run('bodies.step', Math.ceil(MAX_BODIES / 16)); });
     }
-    g.compute(enc, 'g2p', p => p.ind('fluid.g2p', R.args, 0));
+    g.compute(enc, 'g2p', p => { if (this.small) p.ind('fluid.blend', R.tileArgs, 112); p.ind(this.small ? 'fluid.g2p@TEX' : 'fluid.g2p', R.args, 0); });
   }
   encodeFoam(enc) {
     const g = this.gpu, R = g.res, n = Math.ceil(this.maxW / 256), F = this.fdims; enc.clearBuffer(R.foamA.buf); enc.clearBuffer(R.foamB.buf);
     g.compute(enc, 'whitewater', p => {
-      p.run('whitewater.begin', 1); p.ind('whitewater.spawn', R.args, 0); p.run('whitewater.move', n); p.run('whitewater.splat', n);
+      p.run('whitewater.begin', 1); p.ind('whitewater.spawn', R.args, 0); p.run(this.small ? 'whitewater.move@TEX' : 'whitewater.move', n); p.run('whitewater.splat', n);
       p.run('whitewater.resolve', F[0] / 8, F[1] / 8, F[2] / 4, { out: R.foamTex });
     });
     const pass = enc.beginRenderPass({ label: 'lace', colorAttachments: [{ view: R.foamSp.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }], timestampWrites: g.prof.slot('lace') });
@@ -289,7 +290,7 @@ export class Fluid {
       p.ind('fluid.p2gRho', R.args, 0); this.classify(p, R.psi); p.ind('fluid.setupRho', R.tileArgs, 0, { r: R.pr }); this.coarsen(p);
       this.pcg(p, R.psi, this.cfg.pcgRho, this.hard > 0 ? this.cfg.moreRho : Math.min(1, this.cfg.moreRho), 1);
       p.ind('fluid.project@DENS', R.tileArgs, 112, { x: R.psi });
-      p.ind('fluid.extrapolate', R.tileArgs, 112, { src: R.gridU, dst: R.gridU2 }); p.ind('fluid.extrapolate', R.tileArgs, 112, { src: R.gridU2, dst: R.gridU });
+      p.ind('fluid.extrapolate', R.tileArgs, 112, { src: R.gridU, dst: R.gridU2 }); p.ind('fluid.extrapolate@LATER', R.tileArgs, 112, { src: R.gridU2, dst: R.gridU });
       p.ind('fluid.shift', R.args, 0);
     });
   }
@@ -330,9 +331,9 @@ export class Fluid {
   encodeOuter(enc) {
     const g = this.gpu, R = g.res, nq = Math.ceil(this.nQ / 64), [fld, fld2, phi] = this.small ? [R.pos2, R.vel2, R.aff2] : [R.fldQ, R.fldQ2, R.phiQ]; /* the sort swaps its copies: always the free one */ for (const b of ['QA', 'QB', 'QC']) enc.clearBuffer(R[b].buf);
     if (!this.cfg.open || !g.kernels['spill.move']) { this.phiQnow = phi; g.compute(enc, 'outer', p => p.run('outlist.args', 1)); return; }
-    if (this.small && !this.outer) { this.phiQnow = phi; g.compute(enc, 'outer', p => { p.ind('outlist.edge@AHEAD', R.args, 0); p.run('outlist.both', 1); p.run('outlist.args', 1); }); return; }
+    if (this.small && !this.outer) { this.phiQnow = phi; g.compute(enc, 'outer', p => { p.run('outlist.both', 1); p.run('outlist.args', 1); }); return; } // fluid.g2p keeps an eye on the rim
     g.compute(enc, 'outer', p => {
-      p.ind(this.small ? 'outlist.edge@AHEAD' : 'outlist.edge', R.args, 0); p.run('outlist.both', 1); p.ind('outlist.tally', R.outArgs, 16); p.ind('outlist.mark', R.outArgs, 16); p.run('outlist.alloc', nq); p.run('outlist.args', 1);
+      p.ind('outlist.edge', R.args, 0); p.run('outlist.both', 1); p.ind('outlist.tally', R.outArgs, 16); p.ind('outlist.mark', R.outArgs, 16); p.run('outlist.alloc', nq); p.run('outlist.args', 1);
       let s = R.outTmp, t = R.outIdx; for (const ax of [0, 1, 2]) { p.run('outlist.dist', nq, 1, 1, { axis: this.axes[ax], src: s, dst: t }); [s, t] = [t, s]; }
       p.ind('outer.clear', R.QA, 16); p.ind('outer.bin', R.outArgs, 16); p.ind('outer.gather', R.QA, 16, { fldO: fld }); let a = fld, b = fld2;
       for (const ax of [0, 1, 2]) { p.ind('outer.blur', R.QA, 16, { fldI: a, fldO: b, axis: this.axes[ax] }); [a, b] = [b, a]; }

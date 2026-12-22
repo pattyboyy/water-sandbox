@@ -7,7 +7,7 @@ fn ext() -> vec2f { return Nf.xz * P.h + 2.0 * REACH; }
 // packed every frame, so new drops never overwrite old ones.
 //#kernel begin
 //#use P:u OH:rw
-@compute @workgroup_size(1) fn main() { OH[2] = min(OH[5], u32(MAXO)); OH[4] = 48u; OH[5] = 0u; OH[6] = 0u; OH[7] = 0u; if (P.h < 0.0) { OH[1] = u32(ext().x); } }
+@compute @workgroup_size(1) fn main() { OH[2] = min(OH[5], u32(MAXO)); OH[4] = 48u; OH[5] = 0u; OH[6] = 0u; OH[7] = 0u; OH[8] = 0u; if (P.h < 0.0) { OH[1] = u32(ext().x); } }
 //#kernel move
 //#use P:u CT:a pos:rw vel:rw aff:rw outP:r outP2:rw OH:a phiTex:t foamTex:t smp:s
 //#if FLOOR
