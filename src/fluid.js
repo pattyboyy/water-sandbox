@@ -20,7 +20,7 @@ export class Fluid {
     this.maxG = NX > 150 ? 65536 : 32768; /* drops on the glass */ this.maxD = this.maxG / 2; /* drops on floating objects and stone */ this.maxO = NX > 200 ? 1048576 : small ? 131072 : 524288; /* water in flight: Colliding dams throws 0.3 million parcels on High, over 0.6 on Ultra; what does not fit bounces off the open top */ gpu.defs = { NX, NY, NZ, MAXP: this.maxP, MAXW: this.maxW, MAXO: this.maxO, WX: 1024, WY: 768, MAXG: this.maxG, MAXD: this.maxD, DROPX: 1536, DROPY: 128 };
     // bricks for the surface of water outside the tank: 1.28 m to each side, down to the floor and up to the ceiling
     { const k = 4 * 5.12 / NX, QF = Math.ceil(1.28 / k), QG = Math.ceil(0.32 / k - 0.01); this.maxQ = NX > 200 ? 16128 : NX > 180 ? 12288 : small ? 2048 : 6144; /* at most 16383: outer.atlas needs four groups each */ this.maxE = small ? 65536 : 262144; Object.assign(gpu.defs, { QF, QG, QX: NX / 4 + 2 * QF, QY: NY / 2 + QG, QZ: NZ / 4 + 2 * QF, MAXQ: this.maxQ, MAXE: this.maxE }); this.nQ = (NX / 4 + 2 * QF) * (NY / 2 + QG) * (NZ / 4 + 2 * QF); }
-    this.cfg = { densEvery: small ? 2 : 1 /* parcels drift apart slowly: at one step per frame every second frame keeps the volume as well */, substeps: 0, pcg: 4, pcgRho: 2, moreRho: 4, more: 2, tolRho: 3e-5, tol: 1e-5, flip: 0.97, affDamp: 0.0, vmax: 30, densK: 1.0,
+    this.cfg = { densEvery: small ? 2 : 1 /* parcels drift apart slowly: at one step per frame every second frame keeps the volume as well */, substeps: 0, pcg: small ? 2 : 4, pcgRho: 2, moreRho: small ? 0 : 4, more: small ? 0 : 2 /* phones: two rounds are as close to twelve as four are, twelve themselves differ as much from run to run */, tolRho: 3e-5, tol: 1e-5, flip: 0.97, affDamp: 0.0, vmax: 30, densK: 1.0,
       dropR: 0.72, surfR: 1.06, smooth: 2, density: true, ghost: true, sheets: true, open: true, rim: 2, lip: 0.78, beads: 4200 /* drops per m2 that a receding film leaves on glass */, foam: true, foamE: [0.6, 7, 14, 75], foamRate: [8, 24, 1, 100], foamLife: 2.6, foamLay: 6.5e-4, fallAir: 32, cohere: [3000, 30, 0.6, 0], boil: 0.11, pop: 2.2, holes: 0.62, shred: 0.45, stir: 1.5e-4, shut: 0.02, fine: 1.6, beat: 0.07, gath: [0.5, 0.1], sunk: 3.5, milk: 0.3, lump: 0.011 };
     this.h = 0.025; this.time = 0; this.frame = 0; this.bodyCount = 0; this.count = 0;
     this.tool = null; this.blast = null; this.emitQueue = [];
@@ -59,6 +59,9 @@ export class Fluid {
       l.U = gpu.uniform('L', { n: 'vec4i', c: 'vec4i', lv: 'vec4i' }); l.U.set({ n: [...l.n, l.off], c: [...nx.n, nx.off], lv: [i, 0, 0, 0] }).upload();
       if (i) { l.x = gpu.buffer('lx' + i, 'f32', l.count); l.b = gpu.buffer('lb' + i, 'f32', l.count); l.co = gpu.buffer('lc' + i, 'vec4f', l.count); }
     });
+    if (small) { // see gpu.compute and fluid.wipe@LIST
+      const T = this.levels.map(l => [Math.ceil(l.n[0] / 8) * Math.ceil(l.n[1] / 8) * Math.ceil(l.n[2] / 4)]); gpu.res.tileArgs.full = [...T, ...Array(7 - T.length), T[0]]; gpu.res.surfArgs.full = [[T[0][0], 8]];
+    }
     const F = this.fdims = dims.map(v => v * 2);
     gpu.texture('solidTex', 'r16float', F); gpu.texture('sA', 'rgba16float', F); gpu.texture('sB', 'rgba16float', F); gpu.res.cohT = gpu.res.sB; /* where the last frame's water lay: fluid.g2p */
     gpu.texture('phiTex', 'r16float', F); gpu.texture('phiTmp', 'r16float', F); gpu.texture('phiO', 'r16float', [160, 160, this.maxQ / 256 * 10]); gpu.texture('foamTex', 'r16float', F); gpu.texture('wetTex', 'rgba16float', [1024, 768]); gpu.texture('wetTmp', 'rgba16float', [1024, 768]); gpu.texture('dampTex', 'rgba8unorm', dims); gpu.texture('pudTex', 'rgba16float', [4 * dims[0], 4 * dims[2]]); gpu.texture('paneTex', 'rg16float', [4 * (dims[0] + dims[2]), dims[1]]); gpu.texture('bodyDamp', 'rgba8unorm', [48 * 24, 48]); gpu.texture('cloudTex', 'rg16float', [96, 64, 64]); gpu.texture('mistTex', 'r16float', F.map(v => v / 4));
@@ -75,12 +78,12 @@ export class Fluid {
     // Everything at once: the first start has to compile all of it, and taking turns doubled the wait.
     // `out`/`src` need a representative texture when layouts are declared.
     const g = this.gpu, R = g.res, add = { srcFactor: 'one', dstFactor: 'one', operation: 'add' };
-    await Promise.all([g.load('fluid.wgsl'), g.load('fluid.wgsl', { variant: 'DENS', only: ['project'] }), g.load('fluid.wgsl', { variant: 'GHOST', only: ['classify', 'setup', 'project'] }), g.load('fluid.wgsl', { variant: 'FIRST', only: ['extrapolate'] }), g.load('mg.wgsl'),
+    await Promise.all([g.load('fluid.wgsl'), ...(this.small ? [g.load('fluid.wgsl', { variant: 'LIST', only: ['wipe'] })] : []), g.load('fluid.wgsl', { variant: 'DENS', only: ['project'] }), g.load('fluid.wgsl', { variant: 'GHOST', only: ['classify', 'setup', 'project'] }), g.load('fluid.wgsl', { variant: 'FIRST', only: ['extrapolate'] }), g.load('mg.wgsl'),
       g.load('mg.wgsl', { variant: 'LEVEL0' }), g.load('mg.wgsl', { variant: 'ALPHA', only: ['reduce'] }), g.load('mg.wgsl', { variant: 'BETA', only: ['reduce'] }),
       g.load('bodies.wgsl'), ...(this.small ? [] /* lite.wgsl draws neither drops nor puddles */ : [g.load('cling.wgsl'), g.load('glass.wgsl', { alias: { paneOut: 'paneTex' } }), g.load('puddle.wgsl', { alias: { out: 'pudTex' } }), g.load('damp.wgsl', { only: ['bodies'], alias: { out: 'bodyDamp' } })]), g.load('solids.wgsl', { alias: { out: 'solidTex' } }),
       g.load('surface.wgsl', { only: ['args', 'bin', 'gather', 'blur', 'brickDist'], alias: { out: 'sA', src: 'sB' } }),
       g.load('surface.wgsl', { only: ['phiClear', 'phi', 'smooth', 'bricks', 'drops', 'dropsEnd', 'mist'], alias: { out: 'phiTex', src: 'sA', phiT: 'phiTex', phiQi: 'phiQ' } }),
-      g.load('outlist.wgsl', { alias: { src: 'outTmp', dst: 'outIdx' } }), g.load('outer.wgsl', { alias: { out: 'phiO', fldI: 'fldQ', fldO: 'fldQ2', phiQi: 'phiQ', phiQo: 'phiQ2' } }),
+      g.load('outlist.wgsl', { alias: { src: 'outTmp', dst: 'outIdx' } }), ...(this.small ? [g.load('outlist.wgsl', { variant: 'AHEAD', only: ['edge'] })] : []), g.load('outer.wgsl', { alias: { out: 'phiO', fldI: 'fldQ', fldO: 'fldQ2', phiQi: 'phiQ', phiQo: 'phiQ2' } }),
       g.load('whitewater.wgsl', { alias: { out: 'foamTex' } }).then(() => g.renderPipeline('whitewater.lace', { targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] })),
       g.load('damp.wgsl', { only: ['solid'], alias: { out: 'dampTex' } }), g.load('foam.wgsl', { alias: { laceIn: 'laceTex', foamIn: 'foamMap' } })]);
     { const e = g.device.createCommandEncoder(), t = R.laceTex; g.compute(e, 'init', p => { p.run('foam.lace', 128, 128, 1, { laceTex: g.mipView(t, 0) }); p.run('foam.boil', 64, 64); for (let m = 1; m < t.mips; m++) p.run('foam.mip', Math.ceil((1024 >> m) / 8), Math.ceil((1024 >> m) / 8), 1, { laceIn: g.mipView(t, m - 1), laceTex: g.mipView(t, m) }); }); g.device.queue.submit([e.finish()]); }
@@ -90,7 +93,7 @@ export class Fluid {
   /** Load a data-only scene: solids, liquid volumes, bodies, emitters and forces. */
   loadScene(sc) {
     const g = this.gpu, R = g.res, q = g.device.queue, [NX, NY, NZ] = this.dims;
-    this.scene = sc; this.h = sc.size[0] / NX; this.cfg.rim = sc.rim ?? 2; this.size = this.dims.map(v => v * this.h); this.time = 0; this.emitQueue = []; this.emitAcc = {};
+    this.outer = 30; this.spilt = false; this.scene = sc; this.h = sc.size[0] / NX; this.cfg.rim = sc.rim ?? 2; this.size = this.dims.map(v => v * this.h); this.time = 0; this.emitQueue = []; this.emitAcc = {};
     this.prims = sc.solids ?? []; this.writePrims();
     this.bodyCount = 0; this.bodyData = new Float32Array(MAX_BODIES * 32); for (const b of sc.bodies ?? []) this.addBody(b, false);
     this.pushBodies();
@@ -158,6 +161,7 @@ export class Fluid {
   step(dt) {
     const g = this.gpu, q = g.device.queue, sub = this.sub = this.cfg.substeps || this.steps(dt);
     this.time += dt; this.frame++; this.setParams(dt, sub);
+    if (this.emitQueue.length || this.blast) this.outer = 30, this.spilt = true;
     for (const e of [...(this.scene.emitters ?? []), ...this.emitQueue.splice(0)]) this.emit(e, dt);
     const enc = g.device.createCommandEncoder();
     const out = !!g.kernels['spill.move'];
@@ -170,6 +174,10 @@ export class Fluid {
   /** Even skipped solver steps cost time to encode, so all of them are only there while the water hits something hard.
    *  The first extra density step is always there; once it is used, the others join within a few frames. */
   watch() {
+    if (this.small) { // is water outside the tank, at its rim or about to be there? Then its surface is worked out for the next half second (encodeOuter)
+      if (this.outer > 0) this.outer--; if (this.watching) return; this.watching = true;
+      this.gpu.read(this.gpu.res.outArgs, 0, 32, Uint32Array).then(a => { if (a[4] + a[7] > 0) { this.outer = 30; this.spilt = true; } this.watching = false; }, () => { this.watching = false; }); return;
+    }
     if (this.hard > 0) this.hard--; if (this.watching || !this.cfg.moreRho) return; this.watching = true;
     this.gpu.read(this.gpu.res.S).then(S => { if (S[4] + S[5] > 0) this.hard = 20; this.watching = false; }, () => { this.watching = false; });
   }
@@ -212,7 +220,7 @@ export class Fluid {
     [R.outP, R.outP2] = [R.outP2, R.outP];
   }
   encodeSpill(enc) {
-    const g = this.gpu, R = g.res;
+    const g = this.gpu, R = g.res; if (this.small && !this.spilt) return; // dry since the scene began
     g.compute(enc, 'spill', p => { p.run('spill.wet', 128, 96, 1, { wetIn: R.wetTex, wetOut: R.wetTmp }); });
     [R.wetTex, R.wetTmp] = [R.wetTmp, R.wetTex];
     enc.clearBuffer(R.cloudA.buf); enc.clearBuffer(R.cloudV.buf); g.compute(enc, 'spill', p => { p.run('outlist.count', 1); p.ind('spill.cloud', R.outArgs, 0); p.run('spill.cloudMap', 12, 8, 16, { cloudOut: R.cloudTex }); });
@@ -283,7 +291,7 @@ export class Fluid {
   }
   classify(p, x, variant = '', lag) {
     const R = this.gpu.res, [NX, NY, NZ] = this.dims, T = [Math.ceil(NX / 8), Math.ceil(NY / 8), Math.ceil(NZ / 4)];
-    p.run('fluid.tilesReset', 1); p.run('fluid.wipe', ...T, { z: R.pz, p: R.pp }); p.run('fluid.classify' + variant, ...T, { x, lag });
+    p.run('fluid.tilesReset', 1); p.run(this.small ? 'fluid.wipe@LIST' : 'fluid.wipe', ...T, { z: R.pz, p: R.pp }); p.run('fluid.classify' + variant, ...T, { x, lag });
     p.run('fluid.band', Math.ceil(T[0] / 4), Math.ceil(T[1] / 4), Math.ceil(T[2] / 4));
   }
   coarsen(p) {
@@ -318,8 +326,9 @@ export class Fluid {
   encodeOuter(enc) {
     const g = this.gpu, R = g.res, nq = Math.ceil(this.nQ / 64); for (const b of ['QA', 'QB', 'QC']) enc.clearBuffer(R[b].buf);
     if (!this.cfg.open || !g.kernels['spill.move']) { this.phiQnow = R.phiQ; g.compute(enc, 'outer', p => p.run('outlist.args', 1)); return; }
+    if (this.small && !this.outer) { this.phiQnow = R.phiQ; g.compute(enc, 'outer', p => { p.ind('outlist.edge@AHEAD', R.args, 0); p.run('outlist.both', 1); p.run('outlist.args', 1); }); return; }
     g.compute(enc, 'outer', p => {
-      p.ind('outlist.edge', R.args, 0); p.run('outlist.both', 1); p.ind('outlist.tally', R.outArgs, 16); p.ind('outlist.mark', R.outArgs, 16); p.run('outlist.alloc', nq); p.run('outlist.args', 1);
+      p.ind(this.small ? 'outlist.edge@AHEAD' : 'outlist.edge', R.args, 0); p.run('outlist.both', 1); p.ind('outlist.tally', R.outArgs, 16); p.ind('outlist.mark', R.outArgs, 16); p.run('outlist.alloc', nq); p.run('outlist.args', 1);
       let s = R.outTmp, t = R.outIdx; for (const ax of [0, 1, 2]) { p.run('outlist.dist', nq, 1, 1, { axis: this.axes[ax], src: s, dst: t }); [s, t] = [t, s]; }
       p.ind('outer.clear', R.QA, 16); p.ind('outer.bin', R.outArgs, 16); p.ind('outer.gather', R.QA, 16, { fldO: R.fldQ }); let a = R.fldQ, b = R.fldQ2;
       for (const ax of [0, 1, 2]) { p.ind('outer.blur', R.QA, 16, { fldI: a, fldO: b, axis: this.axes[ax] }); [a, b] = [b, a]; }

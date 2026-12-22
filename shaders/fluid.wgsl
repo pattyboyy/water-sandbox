@@ -181,9 +181,20 @@ fn face(p: vec3f, a: u32, v: f32, C: vec3f, base: vec3i) {
 
 // ============================== grid setup ================================================
 //#kernel wipe
+//#if LIST
+//#use z:rw:f32 p:rw:f32 idiag:rw tiles:rw bandTiles:rw
+//#else
 //#use z:rw:f32 p:rw:f32 idiag:rw
+//#endif
 // The solver starts from zero. Not part of classify: phones allow a shader no more than 8 buffers (tools/lint.mjs counts them).
-@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) { let c = vec3i(g); if (inb(c)) { let i = idx(c); z[i] = 0.0; p[i] = 0.0; idiag[i] = 0.0; } }
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
+  let c = vec3i(g); if (inb(c)) { let i = idx(c); z[i] = 0.0; p[i] = 0.0; idiag[i] = 0.0; }
+//#if LIST
+  // Phones start one group per place in the lists, not per tile (fluid.js, `full`): a place that stays empty names a tile far outside, where every shader stops.
+  let t = w.x + u32(TN.x) * (w.y + u32(TN.y) * w.z); let all = u32(TN.x * TN.y * TN.z); if (l != 0u) { return; }
+  bandTiles[t] = 1u << 20u; tiles[t] = 1u << 20u; if (all + t < arrayLength(&tiles)) { tiles[all + t] = 1u << 20u; }
+//#endif
+}
 //#kernel classify
 //#if GHOST
 //#use P:u lag:u gridA:r solidF:r bodies:u flags:rw x:rw:f32 gridS:rw tiles:rw tileArgs:a tileFlag:rw phiTex:t solidTex:t smp:s

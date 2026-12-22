@@ -256,7 +256,8 @@ export class GPU {
       run: (n, x, y = 1, z = 1, over) => { const k = get(n); pass.setPipeline(k.pipeline);
         pass.setBindGroup(0, this.bind(k, over)); pass.dispatchWorkgroups(x, y, z); },
       ind: (n, res, off, over) => { const k = get(n); pass.setPipeline(k.pipeline);
-        pass.setBindGroup(0, this.bind(k, over)); pass.dispatchWorkgroupsIndirect(res.buf, off); this.indirect.set(n, [res, off]); },
+        pass.setBindGroup(0, this.bind(k, over)); const full = res.full?.[off / 16]; // Safari runs a check of its own before every indirect dispatch: where the most is small, start that many
+        if (full) pass.dispatchWorkgroups(...full); else { pass.dispatchWorkgroupsIndirect(res.buf, off); this.indirect.set(n, [res, off]); } },
     });
     pass.end();
   }
