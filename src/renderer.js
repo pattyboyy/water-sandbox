@@ -36,16 +36,15 @@ export class Renderer {
     this.K = gpu.uniform('K', { sun: 'vec4f', sunI: 'f32', turb: 'f32', cloud: 'f32', seed: 'f32', row: 'f32', neutral: 'f32', lamp: 'vec4f' });
     this.LY = [0, 1, 2].map(() => gpu.uniform('LY', { ext: 'vec4f', texel: 'f32', id: 'i32' }));
     gpu.sampler('smpR', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
-    gpu.texture('skyTex', 'rgba16float', [4096 / half, 2048 / half], { mips: 9 }); gpu.texture('noiseTex', 'rgba16float', [1024, 1024], { mips: 11 });
-    gpu.buffer('light', 'vec4f', 10); gpu.buffer('expo', 'f32', 4); gpu.buffer('pickOut', 'vec4f', 4); gpu.buffer('photon', 'vec4f', (1024 / half) ** 2 * 2);
+    this.skySize(fluid.small ? 1024 : 4096); gpu.texture('noiseTex', 'rgba16float', [1024, 1024], { mips: 11 });
+    gpu.buffer('light', 'vec4f', 10); gpu.buffer('expo', 'f32', 4); gpu.buffer('pickOut', 'vec4f', 4); gpu.buffer('photon', 'vec4f', this.opt.pn ** 2 * 2);
     const att = T.RENDER_ATTACHMENT | T.TEXTURE_BINDING;
     this.maps = [['cauFloor', [2048, 1024]], ['cauGround', [1024, 1024]], ['cauLight', [1024, 1024]]].map(([n, z]) => { const s = z.map(v => v / half);
       gpu.texture(n + 'Raw', 'rgba16float', s, { usage: att }); gpu.texture(n, 'rgba16float', s); gpu.texture(n + 'P', 'rgba16float', s); return n; });
     this.SE = gpu.uniform('SE', { A: 'vec4f', B: 'vec4f', C: 'vec4f', D: 'vec4f', E: 'vec4f' }); this.CI = [0, 1, 2].map(c => { const u = gpu.uniform('CI', { c: 'f32' }); u.set({ c }).upload(); return u; });
-    gpu.buffer('sea', 'vec4f', 256 * 256 * 6); gpu.buffer('seaF', 'f32', 256 * 256 * 3); for (const n of ['D', 'N']) for (const c of [0, 1, 2]) { gpu.texture('sea' + n + c, 'rgba16float', [256, 256], { mips: 9 }); const t = R['sea' + n + c]; t.view = t.tex.createView(); }
+    const sea = fluid.small ? 4 : 256; /* phones have no open sea */ gpu.buffer('sea', 'vec4f', sea * sea * 6); gpu.buffer('seaF', 'f32', sea * sea * 3); for (const n of ['D', 'N']) for (const c of [0, 1, 2]) { gpu.texture('sea' + n + c, 'rgba16float', [sea, sea], { mips: Math.log2(sea) + 1 }); const t = R['sea' + n + c]; t.view = t.tex.createView(); }
     this.forest = new Forest(gpu); this.room = new Room(gpu); this.place = null; this.compiling = {};
-    gpu.texture('hdr', 'rgba16float', [16, 16]); gpu.texture('tDepth', 'rg32float', [16, 16]);
-    R.skyTex.view = R.skyTex.tex.createView(); this.resize(canvas.width, canvas.height);
+    this.resize(canvas.width, canvas.height);
   }
 
   async compile() {
@@ -55,7 +54,7 @@ export class Renderer {
     const load = (f, o) => g.load(f, { ...o, alias }), draw = (k, b) => g.renderPipeline(k, { targets: [b ? { format: 'rgba16float', blend: { color: b, alpha: b } } : { format: this.format }] });
     // The path tracer takes longest by far, so it goes first.
     await Promise.all([this.setPlace(this.look.place), load('sky.wgsl', this.fluid.small ? { only: ['studio', 'irradiance', 'mip', 'noise'] } : {}), load('caustics.wgsl'), load('splat.wgsl').then(() => draw('splat.splat', add)), load('post.wgsl', { extra: { COARSE: this.fluid.small } }).then(() => draw('post.present')),
-      load('spray.wgsl').then(() => Promise.all(['spray.draw', 'spray.drops', 'spray.spill'].map(k => draw(k, over)))), load('spill.wgsl'), ...(this.fluid.small ? [] : [load('ocean.wgsl'), load('ocean.wgsl', { variant: 'COL', only: ['fft'] })])]);
+      load('spray.wgsl').then(() => Promise.all(['spray.draw', 'spray.drops', 'spray.spill'].map(k => draw(k, over)))), load('spill.wgsl', this.fluid.small ? { only: ['begin', 'move', 'end', 'cloud', 'cloudMap'] } : { extra: { FLOOR: true } }), ...(this.fluid.small ? [] : [load('ocean.wgsl'), load('ocean.wgsl', { variant: 'COL', only: ['fft'] })])]);
     const enc = g.device.createCommandEncoder();
     g.compute(enc, 'init', p => { p.run('sky.noise', 128, 128, 1, { out: g.mipView(R.noiseTex, 0) }); this.mips(p, R.noiseTex); }); g.device.queue.submit([enc.finish()]);
   }
@@ -66,13 +65,20 @@ export class Renderer {
   resize(w, h) {
     const g = this.gpu; this.w = Math.max(16, w | 0); this.h = Math.max(16, h | 0); this.canvas.width = this.w; this.canvas.height = this.h;
     this.setScale(this.opt.scale);
-    g.texture('hdr', 'rgba16float', [this.w, this.h], { usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING }); g.texture('tDepth', 'rg32float', [this.w, this.h]);
+    this.fit();
     g.texture('histA', 'rgba16float', [this.w, this.h]); g.texture('histB', 'rgba16float', [this.w, this.h]); g.texture('full', 'rgba16float', [this.w, this.h], { usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST });
     this.nb = Math.max(3, Math.min(7, Math.floor(Math.log2(Math.min(this.w, this.h))) - 3)); const b = [this.w >> 1, this.h >> 1];
     g.texture('bloomD', 'rgba16float', b, { mips: this.nb }); g.texture('bloomU', 'rgba16float', b, { mips: this.nb }); this.reset = true;
   }
 
-  /** Traced resolution relative to the canvas. Buffers are full size, so this can change every frame. */
+  /** Buffers for the traced picture. The PC takes them at full size; phones trace about half of it and only make room for a little more. */
+  fit() {
+    const g = this.gpu, small = this.fluid.small, k = small ? Math.min(1, this.opt.scale + 0.1) : 1, s = [Math.ceil(this.w * k), Math.ceil(this.h * k)];
+    g.texture('hdr', 'rgba16float', s, { usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING }); g.texture('tDepth', small ? 'r32float' : 'rg32float', s); // lite.wgsl writes nothing but the distance
+  }
+  skySize(w) { const g = this.gpu; if (g.res.skyTex?.size[0] !== w) g.texture('skyTex', 'rgba16float', [w, w / 2], { mips: 9 }); }
+
+  /** Traced resolution relative to the canvas. It can change every frame. */
   setScale(s) { this.opt.scale = Math.min(1, Math.max(0.3, s)); this.rw = Math.max(16, Math.round(this.w * this.opt.scale)); this.rh = Math.max(16, Math.round(this.h * this.opt.scale)); }
 
   /** Under the trees a low sun would never reach the clearing; in the bedroom it is a lamp on the ceiling. */
@@ -91,8 +97,8 @@ export class Renderer {
   }
   /** Bake sky, clouds and lighting. Split into bands so no single submission hogs the GPU. */
   bakeSky() {
-    const g = this.gpu, R = g.res, l = this.look, q = g.device.queue; if (this.place === 'room') return this.bakeRoom(); this.roomKey = null;
-    if (this.place === 'black') { this.skyDirty = false; this.K.set({ sun: [...this.sunDir(), 0], sunI: 20, lamp: [9.2, 9.1, 8.8, 0.7] }).upload(); const e = g.device.createCommandEncoder(); g.compute(e, 'sky', p => p.run('sky.studio', 512 / this.half, 256 / this.half, 1, { out: g.mipView(R.skyTex, 0) })); q.submit([e.finish()]); return this.light(); }
+    const g = this.gpu, R = g.res, l = this.look, q = g.device.queue; if (this.place === 'room') return this.bakeRoom(); this.roomKey = null; this.skySize(this.fluid.small && this.place === 'black' ? 1024 : 4096 / this.half); // black is a few soft lamps: they need no fine picture
+    if (this.place === 'black') { this.skyDirty = false; this.K.set({ sun: [...this.sunDir(), 0], sunI: 20, lamp: [9.2, 9.1, 8.8, 0.7] }).upload(); const e = g.device.createCommandEncoder(); g.compute(e, 'sky', p => p.run('sky.studio', R.skyTex.size[0] / 8, R.skyTex.size[1] / 8, 1, { out: g.mipView(R.skyTex, 0) })); q.submit([e.finish()]); return this.light(); }
     this.K.set({ lamp: [0, 0, 0, 0], sun: [...this.sunDir(), 0], sunI: 20, turb: l.turb, cloud: l.cloud, seed: l.seed, neutral: this.place === 'forest' ? 0.6 : 0 });
     for (let row = 0; row < 2048 / this.half; row += 128) {
       this.K.set({ row }).upload(); const e = g.device.createCommandEncoder(); g.compute(e, 'sky', p => p.run('sky.sky', 512 / this.half, 16, 1, { out: g.mipView(R.skyTex, 0) })); q.submit([e.finish()]);
@@ -142,7 +148,7 @@ export class Renderer {
   }
 
   render(enc) {
-    const g = this.gpu, R = g.res, d8 = v => Math.ceil(v / 8); if (this.look.place !== this.place) this.setPlace(this.look.place); if (this.skyDirty !== false) this.bakeSky(); if (this.place === 'room' && this.room.passes < this.room.total && this.room.gather(6)) { if (this.room.passes % 40 === 0 || this.room.passes === this.room.total) { this.room.join(); this.light(); } } this.seaTop ??= 0.5; if (this.place === 'sea') this.ocean(enc); this.view();
+    const g = this.gpu, R = g.res, d8 = v => Math.ceil(v / 8); if (this.rw > R.hdr.size[0] || this.rh > R.hdr.size[1]) this.fit(); if (this.look.place !== this.place) this.setPlace(this.look.place); if (this.skyDirty !== false) this.bakeSky(); if (this.place === 'room' && this.room.passes < this.room.total && this.room.gather(6)) { if (this.room.passes % 40 === 0 || this.room.passes === this.room.total) { this.room.join(); this.light(); } } this.seaTop ??= 0.5; if (this.place === 'sea') this.ocean(enc); this.view();
     const now = this.fluid.frame, turn = now === this.seen ? this.frame : now; this.seen = now;
     if (this.opt.caustics && (!this.fluid.small || this.reset || turn % 2 === 1)) { // phones: the light on the floor is new in every second frame, the one without density correction (fluid.js)
       const n = this.opt.pn; g.compute(enc, 'photons', p => p.run('caustics.photons', d8(n), d8(n)));

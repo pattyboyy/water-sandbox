@@ -59,7 +59,7 @@ fn drop(w: vec3f, v: vec3f, rad: f32, alpha: f32, glass: f32, c: vec2f) -> VO {
   o.c = vec4f(E * gl * mix(vec3f(1.0), vec3f(0.80, 0.66, 0.47), V.scat.w) /* drops of muddy water are tan */, min(cov * cov * 1.6, 1.0) * alpha); o.d = vec4f(length(r), s.y, glass + 4.0 * floor(g * 60.0), 0.35 + 0.65 * li.x); o.ax = vec4f(ax, ay); o.v = vec4f(normalize(r), l); return o;
 }
 fn env(d: vec3f, lod: f32) -> vec3f {
-  if (d.y > 0.0) { return textureSampleLevel(skyTex, smpR, vec2f(atan2(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.14159265), lod).rgb + light[0].rgb * exp((dot(d, V.sun.xyz) - 1.0) * 900.0) * 143.0; }
+  if (d.y > 0.0) { return textureSampleLevel(skyTex, smpR, vec2f(atan2(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.14159265), max(lod + f32(firstLeadingBit(textureDimensions(skyTex).x)) - 12.0, 0.0)).rgb + light[0].rgb * exp((dot(d, V.sun.xyz) - 1.0) * 900.0) * 143.0; }
   let up = max(vec3f(0.0), light[1].rgb * 0.282095 + 0.488603 * light[2].rgb); return (light[0].rgb * V.sun.y + up) * mix(vec3f(0.115, 0.125, 0.122), vec3f(0.03, 0.05, 0.06), max(V.sea, V.wood)) * (1.0 - 0.85 * V.black) * mix(1.0, 0.55, -d.y);
 }
 /// Share of the pixel that is not hidden behind the traced scene, which has fewer pixels and a sub-pixel offset.

@@ -102,7 +102,7 @@ fn cloudD(p: vec3f, hi: bool) -> f32 {
   for (var y = 0; y < 32; y++) { for (var x = 0; x < 64; x++) {
     let uv = (vec2f(f32(x), f32(y)) + 0.5) / vec2f(64.0, 32.0); let th = uv.y * PI; let ph = (uv.x - 0.5) * 2.0 * PI;
     let d = vec3f(sin(th) * cos(ph), cos(th), sin(th) * sin(ph)); let w = sin(th); W += w;
-    let c = min(textureSampleLevel(skyTex, smp, uv, 6.0).rgb, vec3f(200.0)) * w;
+    let c = min(textureSampleLevel(skyTex, smp, uv, f32(firstLeadingBit(textureDimensions(skyTex).x)) - 6.0).rgb, vec3f(200.0)) * w;
     sh[0] += c * 0.282095; sh[1] += c * 0.488603 * d.y; sh[2] += c * 0.488603 * d.z; sh[3] += c * 0.488603 * d.x;
     sh[4] += c * 1.092548 * d.x * d.y; sh[5] += c * 1.092548 * d.y * d.z; sh[6] += c * 0.315392 * (3.0 * d.z * d.z - 1.0);
     sh[7] += c * 1.092548 * d.x * d.z; sh[8] += c * 0.546274 * (d.x * d.x - d.y * d.y);

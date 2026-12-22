@@ -1,6 +1,6 @@
 // Light and small helpers that both drawing shaders use: render.wgsl and, on phones, lite.wgsl.
 fn dirUV(d: vec3f) -> vec2f { return vec2f(atan2(d.z, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI); }
-fn sky(d: vec3f, lod: f32) -> vec3f { return textureSampleLevel(skyTex, smpR, dirUV(d), lod).rgb; }
+fn sky(d: vec3f, lod: f32) -> vec3f { return textureSampleLevel(skyTex, smpR, dirUV(d), max(lod + f32(firstLeadingBit(textureDimensions(skyTex).x)) - 12.0, 0.0)).rgb; } // lod counts from a picture 4096 wide; phones have smaller ones
 fn sunLobe(d: vec3f, k: f32) -> vec3f { return light[0].rgb * exp((dot(d, V.sun.xyz) - 1.0) * k) * k / (2.0 * PI); }
 fn shIrr(n: vec3f) -> vec3f {
   return max(vec3f(0.0), light[1].rgb * 0.282095 + 0.488603 * (light[2].rgb * n.y + light[3].rgb * n.z + light[4].rgb * n.x)

@@ -9,7 +9,9 @@ fn ext() -> vec2f { return Nf.xz * P.h + 2.0 * REACH; }
 //#use P:u OH:rw
 @compute @workgroup_size(1) fn main() { OH[2] = min(OH[5], u32(MAXO)); OH[4] = 48u; OH[5] = 0u; OH[6] = 0u; OH[7] = 0u; if (P.h < 0.0) { OH[1] = u32(ext().x); } }
 //#kernel move
-//#use P:u CT:a pos:rw vel:rw aff:rw outP:r outP2:rw OH:a wetA:a phiTex:t foamTex:t smp:s
+//#use P:u CT:a pos:rw vel:rw aff:rw outP:r outP2:rw OH:a phiTex:t foamTex:t smp:s
+//#if FLOOR
+//#use wetA:a
 fn deposit(xz: vec2f) { // one particle lands as five uneven drops
   let t = ext() / vec2f(f32(WX), f32(WY)); let mm = P.h * P.h * P.h * 125.0 / (t.x * t.y);
   for (var k = 0; k < 5; k++) {
@@ -17,6 +19,9 @@ fn deposit(xz: vec2f) { // one particle lands as five uneven drops
     for (var j = 0; j < 4; j++) { let o = vec2i(j & 1, j >> 1); let n = c + o; if (any(n < vec2i(0)) || n.x >= WX || n.y >= WY) { continue; } let w = mix(1.0 - f, f, vec2f(o)); atomicAdd(&wetA[u32(n.x + WX * n.y)], u32(m * w.x * w.y)); }
   }
 }
+//#else
+fn deposit(xz: vec2f) {} // phones show a dry floor
+//#endif
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= atomicLoad(&OH[2])) { return; } let q = outP[i * 2u]; if (q.w <= 0.0) { return; }
   var id = q.w; if (id < 2.0) { let air = 1.0 - (1.0 - 0.7 * smoothstep(2.0, 6.5, length(outP[i * 2u + 1u].xyz))) * exp(-2.0 * textureSampleLevel(foamTex, smp, (q.xyz / P.h - vec3f(0.0, 3.0, 0.0)) / Nf, 0.0).x); id = 2.0 + floor(air * 15.0) + fract(id); } // takes its air bubbles along, and pulls in more the faster it is thrown: whole part 2..17

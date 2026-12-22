@@ -36,6 +36,7 @@ export class Fluid {
     this.gates = [0, 1, 2, 3].map(() => gpu.uniform('gate', { d: 'vec4f' }));
     this.axes = ['X', 'Y', 'Z'].map((n, i) => { const u = gpu.uniform('axis', { d: 'vec4i' }); u.set({ d: [+(i == 0), +(i == 1), +(i == 2), 0] }).upload(); return u; });
     this.lagU = [0, 1, 2, 3].map(() => gpu.uniform('lag', { k: 'f32' }));
+    const pc = n => small ? 64 : n, px = s => small ? [4, 4] : s; // only the PC draws drops, puddles and a wet floor: phones save 60 MB
     const C = this.cells, M = this.maxP, S1 = Math.ceil(C / 256), S2 = Math.ceil(S1 / 256);
     for (const [n, t, c, u] of [
       ['pos', 'vec4f', M], ['vel', 'vec4f', M], ['aff', 'vec4u', M], ['pos2', 'vec4f', M], ['vel2', 'vec4f', M], ['aff2', 'vec4u', M],
@@ -45,9 +46,12 @@ export class Fluid {
       ['gridS', 'vec4f', C], ['flags', 'u32', C], ['solidF', 'u32', C], ['restRho', 'f32', C], ['idiag', 'f32', C], ['gfm', 'u32', C],
       ['prs', 'f32', C], ['psi', 'f32', C], ['pr', 'f32', C], ['pz', 'f32', C], ['pp', 'f32', C], ['pAp', 'f32', C],
       ['S', 'f32', 8], ['gateArgs', 'u32', 36, B], ['stat', 'u32', 8], ['bodies', 'Body', MAX_BODIES, GPUBufferUsage.UNIFORM], ['bodies0', 'Body', MAX_BODIES], ['bodyAcc', 'i32', MAX_BODIES * 8],
-      ['binA', 'u32', C * 16], ['surfArgs', 'u32', 4, B], ['wpos', 'vec4f', this.maxW], ['wvel', 'vec4f', this.maxW], ['WH', 'u32', 32, B], ['sprayIdx', 'u32', this.maxW], ['foamIdx', 'u32', this.maxW], ['dropIdx', 'u32', this.maxW], ['DA', 'u32', 4, B], ['mistA', 'u32', C / 8], ['outP', 'vec4f', this.maxO * 2], ['outP2', 'vec4f', this.maxO * 2], /* position and velocity in turn */ ['OH', 'u32', 24, B], ['outA', 'f32', this.maxO], ['edgeP', 'vec4f', this.maxE], ['QA', 'u32', 16, B], ['QB', 'u32', 8], ['QC', 'u32', this.nQ], ['outIdx', 'u32', this.nQ], ['outTmp', 'u32', this.nQ], ['outArgs', 'u32', 8, B], ['outList', 'u32', this.maxQ], ['outBox', 'vec4f', 2], ['binQ', 'u32', this.maxQ * 1024], ['fldQ', 'vec2u', this.maxQ * 512], ['fldQ2', 'vec2u', this.maxQ * 512], ['phiQ', 'f32', this.maxQ * 512], ['phiQ2', 'f32', this.maxQ * 512], ['wetA', 'u32', 1024 * 768], ['cloudA', 'u32', 393216], ['cloudV', 'i32', 393216 * 4], ['damp', 'u32', C + 48 * 48 * 24], ['foamA', 'u32', C * 8], ['foamB', 'u32', C / 64],
-      ['gDrop', 'vec4f', this.maxG + 2 * this.maxD + 48], ['gGain', 'u32', this.maxG + this.maxD], ['gBin', 'u32', 1536 * 128 * 8 + 32768 * 16 + 65536 * 65 + 2 * 3840 * 256 + this.maxG], ['gFilm', 'f32', 8 * (NX + NZ) * NY], ['GN', 'u32', 4], ['bricksA', 'u32', C / 64], ['bricksB', 'u32', C / 64], ['blkSeen', 'u32', C / 64], ['blkKind', 'u32', C / 64], ['prims', 'vec4f', MAX_PRIMS * 4], ['pud', 'u32', 16 * NX * NZ * 10],
+      ['binA', 'u32', C * 16], ['surfArgs', 'u32', 4, B], ['wpos', 'vec4f', this.maxW], ['wvel', 'vec4f', this.maxW], ['WH', 'u32', 32, B], ['sprayIdx', 'u32', this.maxW], ['foamIdx', 'u32', this.maxW], ['dropIdx', 'u32', this.maxW], ['DA', 'u32', 4, B], ['mistA', 'u32', C / 8], ['outP', 'vec4f', this.maxO * 2], ['outP2', 'vec4f', this.maxO * 2], /* position and velocity in turn */ ['OH', 'u32', 24, B], ['outA', 'f32', this.maxO], ['edgeP', 'vec4f', this.maxE], ['QA', 'u32', 16, B], ['QB', 'u32', 8], ['QC', 'u32', this.nQ], ['outIdx', 'u32', this.nQ], ['outTmp', 'u32', this.nQ], ['outArgs', 'u32', 8, B], ['outList', 'u32', this.maxQ], ['outBox', 'vec4f', 2], ...(small ? [] : [['binQ', 'u32', this.maxQ * 1024], ['fldQ', 'vec2u', this.maxQ * 512], ['fldQ2', 'vec2u', this.maxQ * 512], ['phiQ', 'f32', this.maxQ * 512]]), ['phiQ2', 'f32', this.maxQ * 512], ['wetA', 'u32', pc(1024 * 768)], ['cloudA', 'u32', 393216], ['cloudV', 'i32', 393216 * 4], ['damp', 'u32', C + 48 * 48 * 24], ['foamA', 'u32', C * 8], ['foamB', 'u32', C / 64],
+      ['gDrop', 'vec4f', this.maxG + 2 * this.maxD + 48], ['gGain', 'u32', pc(this.maxG + this.maxD)], ['gBin', 'u32', pc(1536 * 128 * 8 + 32768 * 16 + 65536 * 65 + 2 * 3840 * 256 + this.maxG)], ['gFilm', 'f32', pc(8 * (NX + NZ) * NY)], ['GN', 'u32', 4], ['bricksA', 'u32', C / 64], ['bricksB', 'u32', C / 64], ['blkSeen', 'u32', C / 64], ['blkKind', 'u32', C / 64], ['prims', 'vec4f', MAX_PRIMS * 4], ['pud', 'u32', pc(16 * NX * NZ * 10)],
     ]) gpu.buffer(n, t, c, u);
+    if (small) { // phones: scratch of encodeOuter lies in buffers that nobody needs at that time, 28 MB less. The sort's second copy of the parcels is free until the next sort, binA until the surface step fills it.
+      if (this.maxQ * 512 * 8 > M * 16 || this.maxQ * 1024 > C * 16) throw new Error('scratch does not fit'); const R = gpu.res, as = (n, r, type) => { R[n] = { ...r, name: n, type }; }; as('binQ', R.binA, 'u32'); as('fldQ', R.pos2, 'vec2u'); as('fldQ2', R.vel2, 'vec2u'); as('phiQ', R.aff2, 'f32');
+    }
     // multigrid hierarchy
     this.levels = []; let n = [...dims], off = 0;
     for (;;) { this.levels.push({ n, off }); off += Math.ceil(n[0] / 8) * Math.ceil(n[1] / 8) * Math.ceil(n[2] / 4);
@@ -64,7 +68,7 @@ export class Fluid {
     }
     const F = this.fdims = dims.map(v => v * 2);
     gpu.texture('solidTex', 'r16float', F); gpu.texture('sA', 'rgba16float', F); gpu.texture('sB', 'rgba16float', F); gpu.res.cohT = gpu.res.sB; /* where the last frame's water lay: fluid.g2p */
-    gpu.texture('phiTex', 'r16float', F); gpu.texture('phiTmp', 'r16float', F); gpu.texture('phiO', 'r16float', [160, 160, this.maxQ / 256 * 10]); gpu.texture('foamTex', 'r16float', F); gpu.texture('wetTex', 'rgba16float', [1024, 768]); gpu.texture('wetTmp', 'rgba16float', [1024, 768]); gpu.texture('dampTex', 'rgba8unorm', dims); gpu.texture('pudTex', 'rgba16float', [4 * dims[0], 4 * dims[2]]); gpu.texture('paneTex', 'rg16float', [4 * (dims[0] + dims[2]), dims[1]]); gpu.texture('bodyDamp', 'rgba8unorm', [48 * 24, 48]); gpu.texture('cloudTex', 'rg16float', [96, 64, 64]); gpu.texture('mistTex', 'r16float', F.map(v => v / 4));
+    gpu.texture('phiTex', 'r16float', F); gpu.texture('phiTmp', 'r16float', F); gpu.texture('phiO', 'r16float', [160, 160, this.maxQ / 256 * 10]); gpu.texture('foamTex', 'r16float', F); gpu.texture('wetTex', 'rgba16float', px([1024, 768])); gpu.texture('wetTmp', 'rgba16float', px([1024, 768])); gpu.texture('dampTex', 'rgba8unorm', dims); gpu.texture('pudTex', 'rgba16float', px([4 * dims[0], 4 * dims[2]])); gpu.texture('paneTex', 'rg16float', px([4 * (dims[0] + dims[2]), dims[1]])); gpu.texture('bodyDamp', 'rgba8unorm', px([48 * 24, 48])); gpu.texture('cloudTex', 'rg16float', [96, 64, 64]); gpu.texture('mistTex', 'r16float', F.map(v => v / 4));
     const RT = GPUTextureUsage; gpu.texture('foamMap', 'rgba16float', [3072 / half, Math.round(3072 / half * dims[2] / dims[0])], { usage: RT.STORAGE_BINDING | RT.TEXTURE_BINDING, mips: 5 });
     { const s = [1024 / half, Math.round(1024 / half * dims[2] / dims[0])], q = [2048 / half, Math.round(2048 / half * dims[2] / dims[0])]; gpu.texture('foamSp', 'rgba16float', q, { usage: RT.RENDER_ATTACHMENT | RT.TEXTURE_BINDING }); gpu.texture('flowA', 'rgba16float', s); gpu.texture('flowB', 'rgba16float', s); gpu.texture('laceTex', 'rgba16float', [1024, 1024], { mips: 9 }); gpu.texture('boilTex', 'rgba16float', [512, 512]); gpu.texture('topTex', 'rgba16float', [dims[0], dims[2]]); gpu.texture('foamQA', 'rgba16float', q); gpu.texture('foamQB', 'rgba16float', q); }
     gpu.sampler('smpL', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 8 }); this.Fl = gpu.uniform('Fl', { fresh: 'f32', boil: 'f32', pop: 'f32', holes: 'f32', shred: 'f32', stir: 'f32', shut: 'f32', fine: 'f32', beat: 'f32', gath: 'vec2f', sunk: 'f32', milk: 'f32', lump: 'f32' });
@@ -222,8 +226,7 @@ export class Fluid {
   }
   encodeSpill(enc) {
     const g = this.gpu, R = g.res; if (this.small && !this.spilt) return; // dry since the scene began
-    g.compute(enc, 'spill', p => { p.run('spill.wet', 128, 96, 1, { wetIn: R.wetTex, wetOut: R.wetTmp }); });
-    [R.wetTex, R.wetTmp] = [R.wetTmp, R.wetTex];
+    if (!this.small) { g.compute(enc, 'spill', p => p.run('spill.wet', 128, 96, 1, { wetIn: R.wetTex, wetOut: R.wetTmp })); [R.wetTex, R.wetTmp] = [R.wetTmp, R.wetTex]; } // lite.wgsl shows a dry floor
     enc.clearBuffer(R.cloudA.buf); enc.clearBuffer(R.cloudV.buf); g.compute(enc, 'spill', p => { p.run('outlist.count', 1); p.ind('spill.cloud', R.outArgs, 0); p.run('spill.cloudMap', 12, 8, 16, { cloudOut: R.cloudTex }); });
   }
   encodeSort(enc) {
@@ -325,15 +328,15 @@ export class Fluid {
 
   /** Surface of the water that left the tank (outlist.wgsl, outer.wgsl). Costs next to nothing while there is none. */
   encodeOuter(enc) {
-    const g = this.gpu, R = g.res, nq = Math.ceil(this.nQ / 64); for (const b of ['QA', 'QB', 'QC']) enc.clearBuffer(R[b].buf);
-    if (!this.cfg.open || !g.kernels['spill.move']) { this.phiQnow = R.phiQ; g.compute(enc, 'outer', p => p.run('outlist.args', 1)); return; }
-    if (this.small && !this.outer) { this.phiQnow = R.phiQ; g.compute(enc, 'outer', p => { p.ind('outlist.edge@AHEAD', R.args, 0); p.run('outlist.both', 1); p.run('outlist.args', 1); }); return; }
+    const g = this.gpu, R = g.res, nq = Math.ceil(this.nQ / 64), [fld, fld2, phi] = this.small ? [R.pos2, R.vel2, R.aff2] : [R.fldQ, R.fldQ2, R.phiQ]; /* the sort swaps its copies: always the free one */ for (const b of ['QA', 'QB', 'QC']) enc.clearBuffer(R[b].buf);
+    if (!this.cfg.open || !g.kernels['spill.move']) { this.phiQnow = phi; g.compute(enc, 'outer', p => p.run('outlist.args', 1)); return; }
+    if (this.small && !this.outer) { this.phiQnow = phi; g.compute(enc, 'outer', p => { p.ind('outlist.edge@AHEAD', R.args, 0); p.run('outlist.both', 1); p.run('outlist.args', 1); }); return; }
     g.compute(enc, 'outer', p => {
       p.ind(this.small ? 'outlist.edge@AHEAD' : 'outlist.edge', R.args, 0); p.run('outlist.both', 1); p.ind('outlist.tally', R.outArgs, 16); p.ind('outlist.mark', R.outArgs, 16); p.run('outlist.alloc', nq); p.run('outlist.args', 1);
       let s = R.outTmp, t = R.outIdx; for (const ax of [0, 1, 2]) { p.run('outlist.dist', nq, 1, 1, { axis: this.axes[ax], src: s, dst: t }); [s, t] = [t, s]; }
-      p.ind('outer.clear', R.QA, 16); p.ind('outer.bin', R.outArgs, 16); p.ind('outer.gather', R.QA, 16, { fldO: R.fldQ }); let a = R.fldQ, b = R.fldQ2;
+      p.ind('outer.clear', R.QA, 16); p.ind('outer.bin', R.outArgs, 16); p.ind('outer.gather', R.QA, 16, { fldO: fld }); let a = fld, b = fld2;
       for (const ax of [0, 1, 2]) { p.ind('outer.blur', R.QA, 16, { fldI: a, fldO: b, axis: this.axes[ax] }); [a, b] = [b, a]; }
-      p.ind('outer.phi', R.QA, 16, { fldI: a, phiQo: R.phiQ }); let c = R.phiQ, d = R.phiQ2;
+      p.ind('outer.phi', R.QA, 16, { fldI: a, phiQo: phi }); let c = phi, d = R.phiQ2;
       for (let i = 0; i < this.cfg.smooth; i++) { p.ind('outer.smooth', R.QA, 16, { phiQi: c, phiQo: d }); [c, d] = [d, c]; }
       p.ind('outer.atlas', R.QA, 32, { phiQi: c, out: R.phiO }); p.ind('outer.hide', R.outArgs, 0, { fldI: a, phiQi: c }); this.phiQnow = c;
     });
