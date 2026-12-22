@@ -4,10 +4,10 @@
 // bubbles (buoyant). wpos = position + life in seconds, wvel = velocity + random size.
 const FN = vec3i(NX * 2, NY * 2, NZ * 2);
 //#kernel spawn
-//#use P:u CT:r pos:r vel:r aff:r phiTex:t smp:s wpos:rw wvel:rw WH:a
+//#use P:u CT:r idle:r:u32 pos:r vel:r aff:r phiTex:t smp:s wpos:rw wvel:rw WH:a
 fn ph(q: vec3f) -> f32 { return textureSampleLevel(phiTex, smp, vec3f(q.x, select(q.y, min(q.y, Nf.y - 4.0), P.open > 0u), q.z) / Nf, 0.0).x; }
-@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= CT[0]) { return; }
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) w: vec3u) {
+  let i = g.x; if ((idle[w.x] & 1u) != 0u || i >= CT[0]) { return; }
   let v = speed(vel[i]); let sp2 = dot(v.xyz, v.xyz); let ek = smoothstep(P.foamE.x, P.foamE.y, 0.5 * sp2); if (ek <= 0.0) { return; } let p = pos[i].xyz; if (p.x < 0.0) { return; }
   let f = ph(p); if (f < -3.0) { return; }
   let q = aff[i]; let a = unpack2x16float(q.x); let b = unpack2x16float(q.y); let c = unpack2x16float(q.z); let d = unpack2x16float(q.w);
@@ -82,7 +82,7 @@ fn velAt(p: vec3f) -> vec3f {
 //#use WH:rw
 @compute @workgroup_size(1) fn main() { WH[4] = 0u; WH[5] = 1u; WH[6] = 0u; WH[7] = 0u; WH[8] = 6u; WH[9] = 0u; WH[10] = 0u; WH[11] = 0u; }
 //#kernel splat
-//#use P:u wpos:r wvel:r foamA:a phiTex:t mistTex:t smp:s
+//#use P:u wpos:r wvel:r foamA:a foamHot:a phiTex:t mistTex:t smp:s
 fn ph(q: vec3f) -> f32 { return textureSampleLevel(phiTex, smp, vec3f(q.x, select(q.y, min(q.y, Nf.y - 4.0), P.open > 0u), q.z) / Nf, 0.0).x; }
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= u32(MAXW)) { return; } let q = wpos[i]; if (q.w <= 0.0) { return; }
@@ -90,16 +90,20 @@ fn ph(q: vec3f) -> f32 { return textureSampleLevel(phiTex, smp, vec3f(q.x, selec
   let f = ph(q.xyz); if (f <= 0.55 && f > -0.9) { // surface foam lives in the foam map; only steep faces keep it as a volume
     let e = vec2f(0.75, 0.0); let n = normalize(vec3f(ph(q.xyz + e.xyy) - ph(q.xyz - e.xyy), ph(q.xyz + e.yxy) - ph(q.xyz - e.yxy), ph(q.xyz + e.yyx) - ph(q.xyz - e.yyx)) + vec3f(0.0, 1e-6, 0.0)); m *= mix(1.0, 0.12, smoothstep(0.25, 0.6, n.y)); }
   if (f > 0.55) { m *= mix(0.06, 1.0, 1.0 - exp(-textureSampleLevel(mistTex, smp, q.xyz / Nf, 0.0).x * 0.22)); } // spray is white fog only in a crowd; a lone parcel is just its drops
-  let x = q.xyz * 2.0 - 0.5; let b = floor(x); let t = x - b;
+  let x = q.xyz * 2.0 - 0.5; let b = floor(x); let t = x - b; let lo = vec3u(max(vec3i(b), vec3i(0))) >> vec3u(3u, 3u, 2u); let hi = min(vec3i(b) + 1, FN - 1) >> vec3u(3u, 3u, 2u);
+  for (var z = i32(lo.z); z <= hi.z; z++) { for (var y = i32(lo.y); y <= hi.y; y++) { for (var x = i32(lo.x); x <= hi.x; x++) { let h = x + FN.x / 8 * (y + FN.y / 8 * z); if ((atomicLoad(&foamHot[h]) & 1u) == 0u) { atomicOr(&foamHot[h], 1u); } } } } // blocks with foam, for resolve
   for (var k = 0u; k < 8u; k++) { let o = vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); let n = vec3i(b) + vec3i(o); if (any(n < vec3i(0)) || any(n >= FN)) { continue; }
     let w = mix(1.0 - t, t, vec3f(o)); atomicAdd(&foamA[u32(n.x + FN.x * (n.y + FN.y * n.z))], u32(w.x * w.y * w.z * m)); }
 }
 //#kernel resolve
-//#use foamA:r:u32 foamB:a out:w
-var<workgroup> some: atomic<u32>;
+//#use foamA:rw:u32 foamB:a foamHot:rw out:w
+// Only blocks with foam (bit 0, from splat) and those that had some a frame ago (bit 1), so that it goes away again. The sums are zero again afterwards.
+var<workgroup> some: atomic<u32>; var<workgroup> hot: u32;
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: u32) {
-  let c = vec3i(g); if (all(c < FN)) { let v = foamA[u32(c.x + FN.x * (c.y + FN.y * c.z))]; textureStore(out, g, vec4f(f32(v) / 256.0, 0.0, 0.0, 0.0)); if (v > 3u) { atomicStore(&some, 1u); } }
-  workgroupBarrier(); if (l == 0u && atomicLoad(&some) > 0u) { let b = vec3i(wid) / vec3i(1, 1, 2); let B = FN / 8; atomicOr(&foamB[u32(b.x + B.x * (b.y + B.y * b.z))], 1u); }
+  let w = vec3i(wid); let h = w.x + FN.x / 8 * (w.y + FN.y / 8 * w.z); if (l == 0u) { hot = foamHot[h]; } let f = workgroupUniformLoad(&hot); if (f == 0u) { return; }
+  let c = vec3i(g); if (all(c < FN)) { let j = u32(c.x + FN.x * (c.y + FN.y * c.z)); let v = foamA[j]; textureStore(out, g, vec4f(f32(v) / 256.0, 0.0, 0.0, 0.0)); if (v != 0u) { foamA[j] = 0u; } if (v > 3u) { atomicStore(&some, 1u); } }
+  workgroupBarrier(); if (l != 0u) { return; } foamHot[h] = select(0u, 2u, (f & 1u) != 0u);
+  if (atomicLoad(&some) > 0u) { let b = w / vec3i(1, 1, 2); let B = FN / 8; atomicOr(&foamB[u32(b.x + B.x * (b.y + B.y * b.z))], 1u); }
 }
 
 //#kernel lace

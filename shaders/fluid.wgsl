@@ -590,14 +590,14 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
 }
 //#kernel g2p
 //#if TEX
-//#use P:u CT:u:vec4u pos:rw vel:rw aff:rw gridU:r velT:t difT:t bodies:u outP:rw OH:a solidTex:t cohT:t smp:s
+//#use P:u CT:u:vec4u pos:rw vel:rw aff:rw gridU:r velT:t difT:t bodies:u outP:rw OH:a idle:rw solidTex:t cohT:t smp:s
 // One component from a picture of the grid, blended by the texture unit; its fourth channel; and the share of faces that exist: there is none beyond the last, except above the glass.
 fn look(t: texture_3d<f32>, p: vec3f, a: u32) -> vec3f {
   var q = p; q[a] += 0.5; let s = textureSampleLevel(t, smp, q / Nf, 0.0);
   let there = select(1.0, 1.0 - clamp(p[a] - f32(N[a] - 1), 0.0, 1.0), a == 1u || p.y - 0.5 < P.rim); return vec3f(s[a] * there, s.w, there);
 }
 //#else
-//#use P:u CT:u:vec4u pos:rw vel:rw aff:rw gridU:r gridU0:r bodies:u outP:rw OH:a solidTex:t cohT:t smp:s
+//#use P:u CT:u:vec4u pos:rw vel:rw aff:rw gridU:r gridU0:r bodies:u outP:rw OH:a idle:rw solidTex:t cohT:t smp:s
 //#endif
 fn leaves(q: vec3f) -> bool { return q.y > Nf.y - 6.5 || (q.y > P.rim - 1.0 && min(min(q.x, Nf.x - q.x), min(q.z, Nf.z - q.z)) < 2.5); }
 struct Smp { v: f32, g: vec3f, v0: f32, wet: f32 };
@@ -632,9 +632,9 @@ fn velAt(p: vec3f, def: vec3f) -> vec3f {
   return r;
 }
 fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).x; }
-@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= CT[0]) { return; }
-  let p0 = pos[i]; var p = p0.xyz; if (p.x < 0.0) { return; }
+/// Moves one parcel. Answers what the steps after this one need to know about it: 1 = it is fast enough to make foam, 2 = it is near the open top or the rim.
+fn one(i: u32) -> u32 {
+  let p0 = pos[i]; var p = p0.xyz; if (p.x < 0.0) { return 0u; }
   let sx = comp(p, 0u); let sy = comp(p, 1u); let sz = comp(p, 2u);
   let pic = vec3f(sx.v, sy.v, sz.v);
   //#if TEX
@@ -675,24 +675,28 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
     if (d < 0.05) { let n = bodyNormal(B, m); p += n * min(0.05 - d, 1.0); let rel = v - bodyVel(B, m); v -= min(dot(rel, n), 0.0) * n; }
   }
   if (P.open > 0u && p.y > Nf.y - 1.5) { // over the rim: hand it to spill.wgsl
-    let j = atomicAdd(&OH[5], 1u); if (j < u32(MAXO)) { outP[j * 2u] = vec4f(p * P.h, 1.0 + clamp(p0.w, 0.0, 0.999)); outP[j * 2u + 1u] = vec4f(mix(pic, v, free), 2.0 - free); pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return; }
+    let j = atomicAdd(&OH[5], 1u); if (j < u32(MAXO)) { outP[j * 2u] = vec4f(p * P.h, 1.0 + clamp(p0.w, 0.0, 0.999)); outP[j * 2u + 1u] = vec4f(mix(pic, v, free), 2.0 - free); pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return 0u; }
   }
   if (p.y > P.rim && (any(p.xz < vec2f(0.0)) || any(p.xz > Nf.xz))) { // over the side
-    let j = atomicAdd(&OH[5], 1u); if (j < u32(MAXO)) { outP[j * 2u] = vec4f(p * P.h, 1.0 + clamp(p0.w, 0.0, 0.999)); outP[j * 2u + 1u] = vec4f(mix(pic, v, free), 2.0 - free); pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return; }
+    let j = atomicAdd(&OH[5], 1u); if (j < u32(MAXO)) { outP[j * 2u] = vec4f(p * P.h, 1.0 + clamp(p0.w, 0.0, 0.999)); outP[j * 2u + 1u] = vec4f(mix(pic, v, free), 2.0 - free); pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return 0u; }
   }
   let lo = p < vec3f(eps); let hi = p > Nf - eps;
   v = select(v, max(v, vec3f(0.0)), lo); v = select(v, min(v, vec3f(0.0)), hi);
   p = clamp(p, vec3f(eps), Nf - eps);
   if (P.sink.w > 0.0) { // axis-aligned outlet
-    if (all(abs(p - P.sink.xyz) < P.sinkExt.xyz)) { pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return; }
+    if (all(abs(p - P.sink.xyz) < P.sinkExt.xyz)) { pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return 0u; }
   }
-  //#if TEX
   // For fluid.js, watch: 2 = it is at the open top or the rim or will be in a tenth of a second, 1 = in three tenths.
-  let r = v / P.h; if (max(p.y, p.y + r.y * 0.3) > P.rim - 1.0) { let e = select(select(0u, 1u, leaves(p + r * 0.3) || leaves(p + r * 0.2)), 2u, leaves(p) || leaves(p + r * 0.1)); if (e > atomicLoad(&OH[8])) { atomicMax(&OH[8], e); } }
-  //#endif
+  let r = v / P.h; if (P.open > 0u && max(p.y, p.y + r.y * 0.3) > P.rim - 1.0) { let e = select(select(0u, 1u, leaves(p + r * 0.3) || leaves(p + r * 0.2)), 2u, leaves(p) || leaves(p + r * 0.1)); if (e > atomicLoad(&OH[8])) { atomicMax(&OH[8], e); } }
   let ap = (1.0 - P.affDamp) * (1.0 - free);
   pos[i] = vec4f(p, p0.w); vel[i] = kept(vec4f(v, sz.g.z * ap));
   aff[i] = vec4u(pack2x16float(sx.g.xy * ap), pack2x16float(vec2f(sx.g.z, sy.g.x) * ap), pack2x16float(sy.g.yz * ap), pack2x16float(sz.g.xy * ap));
+  return select(0u, 1u, 0.5 * dot(v, v) > 0.999 * P.foamE.x) | select(0u, 2u, p.y > Nf.y - 9.0 || (p.y > P.rim - 3.5 && min(min(p.x, Nf.x - p.x), min(p.z, Nf.z - p.z)) < 5.0)); // 2.5 cells more than outlist.edge asks for: `shift` still moves it, next to stone by up to 2.4
+}
+// Most groups of 256 parcels lie in calm water or deep down. whitewater.spawn and outlist.edge leave those out: bit 0 = nothing fast, bit 1 = nothing near the rim.
+var<workgroup> note: atomic<u32>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
+  if (g.x < CT[0]) { let f = one(g.x); if (f != 0u) { atomicOr(&note, f); } } workgroupBarrier(); if (l == 0u) { idle[w.x] = 3u & ~atomicLoad(&note); }
 }
 //#kernel shift
 //#if TEX

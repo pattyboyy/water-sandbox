@@ -8,11 +8,11 @@ fn brick(q: vec3f) -> i32 { let b = vec3i(floor(q / 8.0)) + QOb; if (any(b < vec
 // Dispatch size for everything that goes through the drops in flight.
 @compute @workgroup_size(1) fn main() { outArgs[0] = (min(OH[5], u32(MAXO)) + 255u) / 256u; outArgs[1] = 1u; outArgs[2] = 1u; }
 //#kernel edge
-//#use P:u CT:r pos:r edgeP:rw QA:a
+//#use P:u CT:r idle:r:u32 pos:r edgeP:rw QA:a
 // Water still in the tank but next to its open top or rim: it shapes the first cells outside. The solver hands water over
 // a little below the top, so the outer surface takes over four cells further down, where both are complete.
-@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= CT[0]) { return; } let p = pos[i].xyz; if (p.x < 0.0) { return; }
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) w: vec3u) {
+  let i = g.x; if ((idle[w.x] & 2u) != 0u || i >= CT[0]) { return; } let p = pos[i].xyz; if (p.x < 0.0) { return; }
   let d = min(min(p.x, Nf.x - p.x), min(p.z, Nf.z - p.z)); if (p.y < Nf.y - 6.5 && (p.y < P.rim - 1.0 || d > 2.5)) { return; }
   let j = atomicAdd(&QA[0], 1u); if (j < u32(MAXE)) { edgeP[j] = vec4f(p * 2.0, 0.0); }
 }
@@ -21,7 +21,7 @@ fn brick(q: vec3f) -> i32 { let b = vec3i(floor(q / 8.0)) + QOb; if (any(b < vec
 @compute @workgroup_size(1) fn main() { outArgs[4] = (min(OH[5], u32(MAXO)) + min(QA[0], u32(MAXE)) + 255u) / 256u; outArgs[5] = 1u; outArgs[6] = 1u; outArgs[7] = OH[8]; }
 //#kernel rest
 //#use P:u OH:rw outArgs:rw outBox:rw
-// Phones, while no water is outside or near the rim: only keep an eye on it (fluid.js, watch), and say that there is nothing to see out there.
+// While no water is outside or near the rim, and with the lid on: only keep an eye on it (fluid.js, watch), and say that there is nothing to see out there.
 @compute @workgroup_size(1) fn main() {
   outArgs[4] = (min(OH[5], u32(MAXO)) + 255u) / 256u; outArgs[5] = 1u; outArgs[6] = 1u; outArgs[7] = OH[8]; OH[8] = 0u;
   outBox[0] = vec4f(0.0); outBox[1] = vec4f(0.0, 0.0, 0.0, (Nf.y - select(0.0, 4.0, P.open > 0u)) * P.h);
