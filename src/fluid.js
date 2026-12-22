@@ -77,12 +77,12 @@ export class Fluid {
     const g = this.gpu, R = g.res, add = { srcFactor: 'one', dstFactor: 'one', operation: 'add' };
     await Promise.all([g.load('fluid.wgsl'), g.load('fluid.wgsl', { variant: 'DENS', only: ['project'] }), g.load('fluid.wgsl', { variant: 'GHOST', only: ['classify', 'setup', 'project'] }), g.load('fluid.wgsl', { variant: 'FIRST', only: ['extrapolate'] }), g.load('mg.wgsl'),
       g.load('mg.wgsl', { variant: 'LEVEL0' }), g.load('mg.wgsl', { variant: 'ALPHA', only: ['reduce'] }), g.load('mg.wgsl', { variant: 'BETA', only: ['reduce'] }),
-      g.load('bodies.wgsl'), g.load('cling.wgsl'), g.load('glass.wgsl', { alias: { paneOut: 'paneTex' } }), g.load('solids.wgsl', { alias: { out: 'solidTex' } }),
+      g.load('bodies.wgsl'), ...(this.small ? [] /* lite.wgsl draws neither drops nor puddles */ : [g.load('cling.wgsl'), g.load('glass.wgsl', { alias: { paneOut: 'paneTex' } }), g.load('puddle.wgsl', { alias: { out: 'pudTex' } }), g.load('damp.wgsl', { only: ['bodies'], alias: { out: 'bodyDamp' } })]), g.load('solids.wgsl', { alias: { out: 'solidTex' } }),
       g.load('surface.wgsl', { only: ['args', 'bin', 'gather', 'blur', 'brickDist'], alias: { out: 'sA', src: 'sB' } }),
       g.load('surface.wgsl', { only: ['phiClear', 'phi', 'smooth', 'bricks', 'drops', 'dropsEnd', 'mist'], alias: { out: 'phiTex', src: 'sA', phiT: 'phiTex', phiQi: 'phiQ' } }),
       g.load('outlist.wgsl', { alias: { src: 'outTmp', dst: 'outIdx' } }), g.load('outer.wgsl', { alias: { out: 'phiO', fldI: 'fldQ', fldO: 'fldQ2', phiQi: 'phiQ', phiQo: 'phiQ2' } }),
       g.load('whitewater.wgsl', { alias: { out: 'foamTex' } }).then(() => g.renderPipeline('whitewater.lace', { targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] })),
-      g.load('damp.wgsl', { only: ['solid'], alias: { out: 'dampTex' } }), g.load('damp.wgsl', { only: ['bodies'], alias: { out: 'bodyDamp' } }), g.load('puddle.wgsl', { alias: { out: 'pudTex' } }), g.load('foam.wgsl', { alias: { laceIn: 'laceTex', foamIn: 'foamMap' } })]);
+      g.load('damp.wgsl', { only: ['solid'], alias: { out: 'dampTex' } }), g.load('foam.wgsl', { alias: { laceIn: 'laceTex', foamIn: 'foamMap' } })]);
     { const e = g.device.createCommandEncoder(), t = R.laceTex; g.compute(e, 'init', p => { p.run('foam.lace', 128, 128, 1, { laceTex: g.mipView(t, 0) }); p.run('foam.boil', 64, 64); for (let m = 1; m < t.mips; m++) p.run('foam.mip', Math.ceil((1024 >> m) / 8), Math.ceil((1024 >> m) / 8), 1, { laceIn: g.mipView(t, m - 1), laceTex: g.mipView(t, m) }); }); g.device.queue.submit([e.finish()]); }
   }
 
@@ -156,7 +156,7 @@ export class Fluid {
     for (let s = 0; s < sub; s++) { if (out) this.encodeFlight(enc); this.encodeSort(enc); this.encodeSubstep(enc, s); }
     if (this.cfg.foam) this.encodeFoam(enc);
     if (out) this.encodeSpill(enc); if (this.cfg.density) this.encodeDensity(enc);
-    this.encodeSurface(enc); this.encodeDamp(enc); this.encodePuddles(enc); this.encodeGlass(enc); enc.clearBuffer(g.res.srcA.buf);
+    this.encodeSurface(enc); this.encodeDamp(enc); if (!this.small) { this.encodePuddles(enc); this.encodeGlass(enc); } enc.clearBuffer(g.res.srcA.buf);
     q.submit([enc.finish()]); if (this.blast && (this.blast.t -= dt) <= 0) this.blast = null; this.watch();
   }
   /** Even skipped solver steps cost time to encode, so all of them are only there while the water hits something hard.
@@ -179,7 +179,7 @@ export class Fluid {
   /** Wet marks on rocks and objects. */
   encodeDamp(enc) {
     const R = this.gpu.res, [NX, NY, NZ] = this.dims;
-    this.gpu.compute(enc, 'damp', p => { if (this.prims.length) p.run('damp.solid', NX / 8, NY / 8, NZ / 4, { out: R.dampTex }); if (this.bodyCount) p.run('damp.bodies', 6 * this.bodyCount, 6, 1, { out: R.bodyDamp }); });
+    this.gpu.compute(enc, 'damp', p => { if (this.prims.length) p.run('damp.solid', NX / 8, NY / 8, NZ / 4, { out: R.dampTex }); if (this.bodyCount && !this.small) p.run('damp.bodies', 6 * this.bodyCount, 6, 1, { out: R.bodyDamp }); });
   }
   /** Water in the hollows of the rocks (puddle.wgsl). Finding the hollows takes many small steps, spread over the first half second. */
   encodePuddles(enc) {

@@ -1,4 +1,5 @@
 //#include scene.wgsl
+//#include light.wgsl
 //#include sea.wgsl
 //#include wood.wgsl
 //#include roomcore.wgsl
@@ -24,14 +25,6 @@ const AT_SEA = true;
 const AT_SEA = false;
 //#endif
 
-fn dirUV(d: vec3f) -> vec2f { return vec2f(atan2(d.z, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI); }
-fn sky(d: vec3f, lod: f32) -> vec3f { return textureSampleLevel(skyTex, smpR, dirUV(d), lod).rgb; }
-fn sunLobe(d: vec3f, k: f32) -> vec3f { return light[0].rgb * exp((dot(d, V.sun.xyz) - 1.0) * k) * k / (2.0 * PI); }
-fn shIrr(n: vec3f) -> vec3f {
-  return max(vec3f(0.0), light[1].rgb * 0.282095 + 0.488603 * (light[2].rgb * n.y + light[3].rgb * n.z + light[4].rgb * n.x)
-    + 1.092548 * (light[5].rgb * n.x * n.y + light[6].rgb * n.y * n.z + light[8].rgb * n.x * n.z) + 0.315392 * light[7].rgb * (3.0 * n.z * n.z - 1.0) + 0.546274 * light[9].rgb * (n.x * n.x - n.y * n.y));
-}
-fn nz(uv: vec2f, lod: f32) -> vec4f { return textureSampleLevel(noiseTex, smpR, uv, lod); }
 
 // ---- bedroom --------------------------------------------------------------------------------
 const ROOM = 7; const RLO = vec3f(-5.6, -0.32, -6.6); const RHI = vec3f(10.7, 5.3, 9.1); // as in src/room.js
@@ -49,20 +42,6 @@ fn roomLit(p: vec3f, rd: vec3f, n: vec3f, fw: f32, spec: bool) -> vec3f {
 }
 
 // ---- sunlight: photon maps inside and around the tank, plain visibility elsewhere ------------
-/// Sunlight inside the water at x: what the floor below the ray gets, plus what the water between here and the floor takes away.
-fn sunIn(x: vec3f) -> vec3f { let m = V.margin; let c = textureSampleLevel(cauFloor, smp, (clamp(x.xz - V.sunW.xz * (x.y / V.sunW.y), vec2f(0.0), V.L.xz) + m) / (V.L.xz + 2.0 * m), 0.0);
-  return min(c.rgb * exp((V.absorb.rgb + V.scat.rgb * 0.5) * min(max(x.y, 0.0) / V.sunW.y, c.a / max(c.r + c.g + c.b, 1e-7))), vec3f(12.0)); }
-/// Light from all around that is left at x: it comes in from above and, weaker, through the nearest pane.
-fn skyIn(x: vec3f) -> vec3f { let k = V.absorb.rgb + V.scat.rgb * 0.5; let a = exp(-k * 1.2 * max(V.waterY - x.y, 0.0)); let w = min(min(x.x, V.L.x - x.x), min(x.z, V.L.z - x.z)); return a + (1.0 - a) * 0.55 * exp(-k * 1.2 * max(w, 0.0)); }
-/// Sky light that gets past the foam floating above x. Foam sends most light back up, so the water and the floor below it are dim, and so are the gaps in it.
-fn underFoam(x: vec3f) -> f32 {
-  if (V.foamK <= 0.0) { return 1.0; } let r = clamp(0.6 * (V.waterY - x.y), 0.03, 0.22); let j = rnd() * 6.283; var c = 0.0;
-  for (var i = 0; i < 4; i++) { let a = j + f32(i) * 2.39996; c += textureSampleLevel(foamMap, smp, (x.xz + vec2f(cos(a), sin(a)) * r * sqrt((f32(i) + 0.5) * 0.25)) / V.L.xz, 4.0).r; }
-  return 1.0 - 0.85 * min(c * 0.25, 1.0);
-}
-/// Colour of foam on this water: muddy water leaves it tan.
-fn foamTint() -> vec3f { return mix(vec3f(1.0), vec3f(0.93, 0.80, 0.60), V.scat.w); }
-fn floorMap(xz: vec2f) -> vec3f { let m = V.margin; return textureSampleLevel(cauFloor, smp, (xz + m) / (V.L.xz + 2.0 * m), 0.0).rgb; }
 /// Light map lookup for places that only few photons reach: spreads single photons out instead of showing them as specks.
 fn calm(tex: texture_2d<f32>, uv: vec2f, e: vec3f) -> vec3f {
   let r = 10.0 / vec2f(textureDimensions(tex)); let j = rnd() * 6.283; var s = e; for (var i = 0; i < 16; i++) { let a = f32(i) * 2.39996 + j; s += textureSampleLevel(tex, smp, uv + vec2f(cos(a), sin(a)) * r * sqrt((f32(i) + 0.8) / 16.0), 0.0).rgb; } s /= 17.0; return mix(s, e, smoothstep(0.30, 0.90, max(s.r, max(s.g, s.b))));
@@ -103,9 +82,6 @@ fn spilled(xz: vec2f) -> vec2f { let uv = (xz + 2.6) / (V.L.xz + 5.2); if (any(u
 // ---- materials ------------------------------------------------------------------------------
 /// nr: the surface that mirrors, where a film of water lies over a rough one. Length 0 stands for n.
 struct Mat { alb: vec3f, n: vec3f, rough: f32, f0: f32, refl: f32, nr: vec3f };
-fn grid(p: vec2f, s: f32, w: f32, fw: f32) -> f32 { // antialiased grout lines
-  let q = abs(fract(p / s) - 0.5) * s; let d = 0.5 * s - max(q.x, q.y); return smoothstep(w - fw, w + fw, d) ;
-}
 fn bump(n: vec3f, uv: vec2f, s: f32, amp: f32, lod: f32, ax: vec3f, ay: vec3f) -> vec3f {
   let e = 1.0 / 1024.0; let c = nz(uv * s, lod); let dx = nz(uv * s + vec2f(e, 0.0), lod) - c; let dy = nz(uv * s + vec2f(0.0, e), lod) - c;
   return normalize(n - (ax * (dx.r + dx.g * 0.4) + ay * (dy.r + dy.g * 0.4)) * amp);
@@ -200,13 +176,6 @@ fn waterOver(p: vec3f, n: vec3f) -> f32 {
   let d = normalize(n + vec3f(0.0, 0.9, 0.0)); let c = 2.0 / V.h; let a = smoothstep(vec4f(0.6), vec4f(-0.6), vec4f(phiAt((p + d * 0.015) * c), phiAt((p + d * 0.045) * c), phiAt((p + d * 0.09) * c), phiAt((p + d * 0.18) * c)));
   return a.x * (0.02 + a.y * (0.03 + a.z * (0.06 + a.w * max(V.waterY - 0.11, 0.0))));
 }
-/// Light the pool throws back up at what hangs over it: sun and sky that reach the tank floor or are scattered on the way, coloured by the water.
-/// The bright venues have it in their surroundings already; on black it is all that lights the shaded side.
-fn poolGlow(p: vec3f, n: vec3f) -> vec3f {
-  let k = V.absorb.rgb + 0.5 * V.scat.rgb; let a = exp(-2.2 * k * V.waterY); var back = 0.3 * (V.floorA.rgb + V.floorB.rgb) * a + 0.35 * V.scat.rgb / k * (1.0 - a); // 0.6 of it gets out through the surface
-  back = mix(back, vec3f(dot(back, vec3f(0.2126, 0.7152, 0.0722))), 0.5) + 0.012; // foam, spray and glitter throw back white
-  let y = max(p.y - V.waterY, 0.0); return back * light[0].rgb * max(V.sun.y, 0.0) * 0.5 * (1.0 - n.y) * mix(0.45, 1.0, smoothstep(0.0, 0.3, y)) / (1.0 + 0.8 * y * y); // close to the water the object shades it
-}
 fn diffuse(m: Mat, h: Hit, p: vec3f, inside: bool) -> vec3f {
   var E = sunIrr(p, m.n, h.id) * light[0].rgb; var A = shIrr(m.n) * ao(p, h.n);
   if (IN_ROOM && h.id == GROUND) { A = rLight(0, p - rPrim[0].xyz, vec3f(0.0, 1.0, 0.0), m.n).rgb; }
@@ -218,13 +187,6 @@ fn diffuse(m: Mat, h: Hit, p: vec3f, inside: bool) -> vec3f {
 }
 fn haze(c: vec3f, rd: vec3f, t: f32) -> vec3f { let f = 1.0 - exp(-max(t - 12.0, 0.0) / 260.0); if (f < 0.002 || IN_WOOD || IN_ROOM || IN_BLACK) { return c; } return mix(c, sky(normalize(vec3f(rd.x, 0.012, rd.z)), 2.0), f); }
 
-fn ripple(p: vec3f, n: vec3f, lod: f32) -> vec3f { // sub-grid capillary detail
-  if (V.ripple <= 0.0) { return n; } let e = 1.0 / 1024.0; let t = V.time;
-  let a = p.xz * 0.42 + vec2f(t * 0.021, t * 0.013); let b = p.zx * 0.71 - vec2f(t * 0.017, -t * 0.025);
-  let g = vec2f(nz(a + vec2f(e, 0.0), lod).r - nz(a - vec2f(e, 0.0), lod).r, nz(a + vec2f(0.0, e), lod).r - nz(a - vec2f(0.0, e), lod).r)
-        + vec2f(nz(b + vec2f(0.0, e), lod).r - nz(b - vec2f(0.0, e), lod).r, nz(b + vec2f(e, 0.0), lod).r - nz(b - vec2f(e, 0.0), lod).r);
-  return normalize(n - vec3f(g.x, 0.0, g.y) * V.ripple * abs(n.y));
-}
 /// Water climbs a little up whatever it wets and ends there in a curve (meniscus) that falls off within the capillary length, 2.7 mm. The surface of the
 /// simulation is far too coarse for it, so only its slope is drawn: the fine line of light or dark round everything that stands in water.
 fn climb(p: vec3f, n: vec3f, fw: f32) -> vec3f {
@@ -284,16 +246,6 @@ fn wallGlass(ro: vec3f, rd: vec3f, tm: f32, T: ptr<function, vec3f>) -> vec3f { 
     S += *T * F * (skyP(ro + rd * t, r, 0.0) + sunLobe(r, 6000.0)); *T *= (1.0 - F) * vec3f(0.975, 0.99, 0.985);
   }
   return S;
-}
-fn hitRim(ro: vec3f, rd: vec3f, tm: f32) -> Hit { // polished pane edges
-  var h = Hit(tm, vec3f(0.0, 1.0, 0.0), NONE); if (V.glass <= 0.0) { return h; } let L = vec3f(V.L.x, V.rim, V.L.z); let w = 0.007; let e = boxHit(ro, rd, vec3f(-w), L + w); if (e.x > e.y || e.y < 0.0) { return h; }
-  for (var k = 0; k < 8; k++) {
-    var lo: vec3f; var hi: vec3f; let a = f32(k & 1); let b = f32((k >> 1) & 1);
-    if (k < 4) { let c = vec2f(a * L.x, b * L.z); lo = vec3f(c.x - w, 0.0, c.y - w); hi = vec3f(c.x + w, L.y, c.y + w); }
-    else if (k < 6) { lo = vec3f(0.0, L.y - w, a * L.z - w); hi = vec3f(L.x, L.y + w, a * L.z + w); } else { lo = vec3f(a * L.x - w, L.y - w, 0.0); hi = vec3f(a * L.x + w, L.y + w, L.z); }
-    let q = boxHit(ro, rd, lo, hi); if (q.x < q.y && q.x > 1e-4 && q.x < h.t) { h = Hit(q.x, boxN(ro + rd * q.x, lo, hi), FRAME); }
-  }
-  return h;
 }
 /// Cheap secondary ray in air: opaque scene, a one-bounce water approximation, sky.
 fn reflAir(ro: vec3f, rd: vec3f, fw: f32, vol: bool) -> vec3f {

@@ -37,7 +37,7 @@ export function buildUI(app) {
   const toggle = (label, title, get, put) => { const inp = el('input', { type: 'checkbox', ariaLabel: label, onchange: () => put(inp.checked) }); const f = () => { inp.checked = get(); }; f(); sync.push(f); return el('label', { className: 'row', title }, el('span', { textContent: label }), inp); };
   const group = (t, open, ...k) => el('details', { open }, el('summary', { textContent: t }), ...k);
   const water = el('div', { className: 'chips' }); const wb = {}; for (const k in WATER) water.append(wb[k] = el('button', { textContent: k, onclick: () => { Object.assign(r.look, { mud: 0 }, structuredClone(WATER[k])); set(wb, k); } })); set(wb, 'Clear');
-  const place = el('div', { className: 'chips' }), pb = {}; for (const [k, v] of [['Black', 'black'], ['Bedroom', 'room'], ['Rainforest', 'forest'], ['Terrace', 'terrace'], ['Open sea', 'sea']]) if (!fluid.small || v !== 'forest' /* its pictures alone take 300 MB */) place.append(pb[v] = el('button', { textContent: k, onclick: () => { place.classList.add('busy'); r.setPlace(v).then(() => place.classList.toggle('busy', r.place !== r.look.place)); sync.forEach(f => f()); } }));
+  const place = el('div', { className: 'chips' }), pb = {}; for (const [k, v] of [['Black', 'black'], ['Bedroom', 'room'], ['Rainforest', 'forest'], ['Terrace', 'terrace'], ['Open sea', 'sea']]) if (!fluid.small || v === 'black' || v === 'terrace') place.append(pb[v] = el('button', { textContent: k, onclick: () => { place.classList.add('busy'); r.setPlace(v).then(() => place.classList.toggle('busy', r.place !== r.look.place)); sync.forEach(f => f()); } }));
   const winds = [], skies = [];
   const showPlace = () => { set(pb, r.look.place); winds.forEach(w => w.hidden = r.look.place !== 'sea'); skies.forEach(w => w.hidden = ['black', 'room'].includes(r.look.place)); }; sync.push(showPlace);
   const resize = v => { remember(v); const u = new URL(location); u.searchParams.set('q', v); u.searchParams.set('scene', app.sceneId); location = u; };
@@ -73,6 +73,7 @@ export function bindInput(app) {
   const at = (e, d) => { const [x, y] = rel(e), k = r.ray(x, y), s = d / k.d.reduce((a, v, i) => a + v * r.b.fwd[i], 0); return { p: k.o.map((o, i) => o + k.d[i] * s), d: k.d }; };
   const depth = p => p.reduce((a, v, i) => a + (v - r.b.eye[i]) * r.b.fwd[i], 0), g = v => v.map(x => x / f.h);
   c.addEventListener('contextmenu', e => e.preventDefault());
+  for (const t of ['touchstart', 'touchmove']) c.addEventListener(t, e => e.preventDefault(), { passive: false }); // else a swipe through the water counts as scrolling, and the browser swallows the next tap on a button
   c.addEventListener('pointerdown', async e => {
     c.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); last = [e.clientX, e.clientY]; if (pts.size === 2) { mode = 'pinch'; release(); return; }
     if (e.button === 1) { mode = 'pan'; return; } if (e.button === 2 || e.shiftKey) { mode = 'orbit'; return; }

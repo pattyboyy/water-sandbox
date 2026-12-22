@@ -114,7 +114,7 @@ export class GPU {
 
   // ---- shaders ---------------------------------------------------------------------------
   async fetchSource(file) {
-    return this.sources[file] ??= await (async () => {
+    return this.sources[file] ??= (async () => {
       const inl = globalThis.__SHADERS?.[file]; if (inl) return inl;
       const r = await fetch(`shaders/${file}`, { cache: 'no-store' });
       if (!r.ok) throw new Error(`shader ${file}: ${r.status}`);
@@ -123,8 +123,8 @@ export class GPU {
   }
   async preprocess(file, defs, seen = new Set()) {
     if (seen.has(file)) return ''; seen.add(file);
-    const out = [], stack = [];
-    for (const line of (await this.fetchSource(file)).split(/\r?\n/)) {
+    const out = [], stack = [], text = await this.fetchSource(file); for (const [, f] of text.matchAll(/^\s*\/\/#include\s+(\S+)/mg)) this.fetchSource(f).catch(() => {}); // all at once, or a slow connection waits for one after the other
+    for (const line of text.split(/\r?\n/)) {
       const m = line.match(/^\s*\/\/#(if|else|endif|include)\s*(!?)(\S*)/);
       if (m) {
         if (m[1] === 'if') stack.push(!!defs[m[3]] !== (m[2] === '!'));

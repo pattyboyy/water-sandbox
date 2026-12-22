@@ -26,7 +26,7 @@ const ROOM = { black: 0.1, room: 0.32, forest: 0.05, terrace: 0.04, sea: 0.02 };
 export class Sound {
   constructor(app) {
     this.app = app; this.on = true; this.volume = 0.5; this.busy = 0; this.old = null; try { Object.assign(this, JSON.parse(localStorage.sound ?? '{}')); } catch { /* private window: keep the defaults */ }
-    const first = () => { if (this.on) this.start(); }; for (const k of ['pointerdown', 'keydown']) addEventListener(k, first, { capture: true }); this.quit = () => { for (const k of ['pointerdown', 'keydown']) removeEventListener(k, first, { capture: true }); };
+    const first = () => { if (this.on) this.start(); }; for (const k of ['pointerdown', 'pointerup', 'keydown']) addEventListener(k, first, { capture: true }); this.quit = () => { for (const k of ['pointerdown', 'pointerup', 'keydown']) removeEventListener(k, first, { capture: true }); };
   }
   save() { try { localStorage.sound = JSON.stringify({ on: this.on, volume: this.volume }); } catch { /* not remembered, that is all */ } }
   set(on, volume = this.volume) { this.on = on; this.volume = volume; this.save(); if (on) this.start(); this.node?.port.postMessage({ vol: on ? volume : 0 }); clearTimeout(this.rest); if (!on) this.rest = setTimeout(() => this.ctx?.suspend(), 400); this.onChange?.(); }

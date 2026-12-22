@@ -5,15 +5,6 @@
 fn tri(p: vec3f, s: f32, w: vec3f, l: f32) -> vec4f {
   var c = vec4f(0.0); if (w.x > 0.02) { c += nz(p.zy * s, l) * w.x; } if (w.y > 0.02) { c += nz(p.xz * s + 0.37, l) * w.y; } if (w.z > 0.02) { c += nz(p.xy * s + 0.71, l) * w.z; } return c;
 }
-/// Black venue: three tall soft lights beside the tank, as photographers use for wet things on black. Only wet stone and
-/// the water running over it mirror them, so nothing of them shows in the glass or on the pool.
-fn strips(p: vec3f, d: vec3f) -> vec3f {
-  if (!IN_BLACK) { return vec3f(0.0); } let h = normalize(d.xz + vec2f(1e-5)); let c = array<vec3f, 3>(vec3f(0.94, 0.34, 1.0), vec3f(-0.87, 0.50, 0.6), vec3f(-0.09, -1.0, 0.8)); var s = 0.0;
-  for (var i = 0; i < 3; i++) { let a = 1.0 - dot(h, c[i].xy); s += c[i].z * exp(-a * 22.0); }
-  s *= smoothstep(-0.25, 0.10, d.y) * smoothstep(0.95, 0.60, d.y) * length(d.xz); if (s < 0.01) { return vec3f(0.0); }
-  for (var i = 1; i <= 3; i++) { let r = f32(i) * f32(i) * 0.07; s *= smoothstep(-0.02, 0.05 * f32(i), solidAt(clamp(p + d * r, vec3f(0.0), V.L.xyz))); } // other stone in the way
-  return vec3f(1.0, 0.985, 0.95) * s * V.strip;
-}
 /// Running water on a steep face: u across, y up. Slope of its waves (x across, y up) and how much of it is water (z).
 fn stream(u0: f32, y: f32, amt: f32, l: f32) -> vec3f {
   let m = nz(vec2f(u0 * 0.45, y * 0.55), max(l - 1.5, 0.0)); let u = u0 + (m.r - 0.5) * 0.11; let t = V.time;
