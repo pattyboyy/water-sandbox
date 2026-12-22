@@ -41,11 +41,11 @@ export class Fluid {
       ['pos', 'vec4f', M], ['vel', 'vec4f', M], ['aff', 'vec4u', M], ['pos2', 'vec4f', M], ['vel2', 'vec4f', M], ['aff2', 'vec4u', M],
       ['slot', 'u32', M], ['cellCount', 'u32', C], ['srcA', 'u32', C], ['cellStart', 'u32', C], ['sum1', 'u32', S1], ['sum2', 'u32', S2], ['off1', 'u32', S1], ['off2', 'u32', Math.max(S2, 4)],
       ['zero', 'u32', 4], ['sumTop', 'u32', 4],
-      ['CT', 'u32', 4], ['args', 'u32', 4, B], ['gridA', 'i32', C * 8], ['gridU', 'vec4f', C], ['gridU0', 'vec4f', C], ['gridU2', 'vec4f', C],
+      ['CT', 'u32', 4, GPUBufferUsage.UNIFORM], ['args', 'u32', 4, B], ['gridA', 'i32', C * 8], ['gridU', 'vec4f', C], ['gridU0', 'vec4f', C], ['gridU2', 'vec4f', C],
       ['gridS', 'vec4f', C], ['flags', 'u32', C], ['solidF', 'u32', C], ['restRho', 'f32', C], ['idiag', 'f32', C], ['gfm', 'u32', C],
       ['prs', 'f32', C], ['psi', 'f32', C], ['pr', 'f32', C], ['pz', 'f32', C], ['pp', 'f32', C], ['pAp', 'f32', C],
-      ['S', 'f32', 8], ['gateArgs', 'u32', 36, B], ['stat', 'u32', 8], ['bodies', 'Body', MAX_BODIES], ['bodies0', 'Body', MAX_BODIES], ['bodyAcc', 'i32', MAX_BODIES * 8],
-      ['binA', 'u32', C * 16], ['surfArgs', 'u32', 4, B], ['wpos', 'vec4f', this.maxW], ['wvel', 'vec4f', this.maxW], ['WH', 'u32', 32, B], ['sprayIdx', 'u32', this.maxW], ['foamIdx', 'u32', this.maxW], ['dropIdx', 'u32', this.maxW], ['DA', 'u32', 4, B], ['mistA', 'u32', C / 8], ['outP', 'vec4f', this.maxO], ['outV', 'vec4f', this.maxO], ['outP2', 'vec4f', this.maxO], ['outV2', 'vec4f', this.maxO], ['OH', 'u32', 24, B], ['outA', 'f32', this.maxO], ['edgeP', 'vec4f', this.maxE], ['QA', 'u32', 16, B], ['QB', 'u32', 8], ['QC', 'u32', this.nQ], ['outIdx', 'u32', this.nQ], ['outTmp', 'u32', this.nQ], ['outArgs', 'u32', 8, B], ['outList', 'u32', this.maxQ], ['outBox', 'vec4f', 2], ['binQ', 'u32', this.maxQ * 1024], ['fldQ', 'vec2u', this.maxQ * 512], ['fldQ2', 'vec2u', this.maxQ * 512], ['phiQ', 'f32', this.maxQ * 512], ['phiQ2', 'f32', this.maxQ * 512], ['wetA', 'u32', 1024 * 768], ['cloudA', 'u32', 393216], ['cloudV', 'i32', 393216 * 4], ['damp', 'u32', C + 48 * 48 * 24], ['foamA', 'u32', C * 8], ['foamB', 'u32', C / 64],
+      ['S', 'f32', 8], ['gateArgs', 'u32', 36, B], ['stat', 'u32', 8], ['bodies', 'Body', MAX_BODIES, GPUBufferUsage.UNIFORM], ['bodies0', 'Body', MAX_BODIES], ['bodyAcc', 'i32', MAX_BODIES * 8],
+      ['binA', 'u32', C * 16], ['surfArgs', 'u32', 4, B], ['wpos', 'vec4f', this.maxW], ['wvel', 'vec4f', this.maxW], ['WH', 'u32', 32, B], ['sprayIdx', 'u32', this.maxW], ['foamIdx', 'u32', this.maxW], ['dropIdx', 'u32', this.maxW], ['DA', 'u32', 4, B], ['mistA', 'u32', C / 8], ['outP', 'vec4f', this.maxO * 2], ['outP2', 'vec4f', this.maxO * 2], /* position and velocity in turn */ ['OH', 'u32', 24, B], ['outA', 'f32', this.maxO], ['edgeP', 'vec4f', this.maxE], ['QA', 'u32', 16, B], ['QB', 'u32', 8], ['QC', 'u32', this.nQ], ['outIdx', 'u32', this.nQ], ['outTmp', 'u32', this.nQ], ['outArgs', 'u32', 8, B], ['outList', 'u32', this.maxQ], ['outBox', 'vec4f', 2], ['binQ', 'u32', this.maxQ * 1024], ['fldQ', 'vec2u', this.maxQ * 512], ['fldQ2', 'vec2u', this.maxQ * 512], ['phiQ', 'f32', this.maxQ * 512], ['phiQ2', 'f32', this.maxQ * 512], ['wetA', 'u32', 1024 * 768], ['cloudA', 'u32', 393216], ['cloudV', 'i32', 393216 * 4], ['damp', 'u32', C + 48 * 48 * 24], ['foamA', 'u32', C * 8], ['foamB', 'u32', C / 64],
       ['gDrop', 'vec4f', this.maxG + 2 * this.maxD + 48], ['gGain', 'u32', this.maxG + this.maxD], ['gBin', 'u32', 1536 * 128 * 8 + 32768 * 16 + 65536 * 65 + 2 * 3840 * 256 + this.maxG], ['gFilm', 'f32', 8 * (NX + NZ) * NY], ['GN', 'u32', 4], ['bricksA', 'u32', C / 64], ['bricksB', 'u32', C / 64], ['prims', 'vec4f', MAX_PRIMS * 4], ['pud', 'u32', 16 * NX * NZ * 10],
     ]) gpu.buffer(n, t, c, u);
     // multigrid hierarchy
@@ -201,7 +201,7 @@ export class Fluid {
   /** Water outside the tank flies on. Once per substep, so that what leaves in between does not bunch up at the rim. */
   encodeFlight(enc) {
     const g = this.gpu, R = g.res; g.compute(enc, 'spill', p => { p.run('outlist.count', 1); p.run('spill.begin', 1); p.ind('spill.move', R.outArgs, 0); p.run('spill.end', 1); });
-    for (const n of ['outP', 'outV']) [R[n], R[n + '2']] = [R[n + '2'], R[n]];
+    [R.outP, R.outP2] = [R.outP2, R.outP];
   }
   encodeSpill(enc) {
     const g = this.gpu, R = g.res;
@@ -275,7 +275,7 @@ export class Fluid {
   }
   classify(p, x, variant = '', lag) {
     const R = this.gpu.res, [NX, NY, NZ] = this.dims, T = [Math.ceil(NX / 8), Math.ceil(NY / 8), Math.ceil(NZ / 4)];
-    p.run('fluid.tilesReset', 1); p.run('fluid.classify' + variant, ...T, { x, z: R.pz, p: R.pp, lag });
+    p.run('fluid.tilesReset', 1); p.run('fluid.wipe', ...T, { z: R.pz, p: R.pp }); p.run('fluid.classify' + variant, ...T, { x, lag });
     p.run('fluid.band', Math.ceil(T[0] / 4), Math.ceil(T[1] / 4), Math.ceil(T[2] / 4));
   }
   coarsen(p) {
@@ -344,7 +344,7 @@ export class Fluid {
   /** Read back diagnostics: used by the test harness and the HUD. */
   async stats() {
     const g = this.gpu, R = g.res, enc = g.device.createCommandEncoder(); enc.clearBuffer(R.stat.buf);
-    g.compute(enc, 'stats', p => { p.run('fluid.stats', Math.ceil(this.maxP / 256), 1, 1, { r: R.pr }); p.ind('fluid.statsGrid', R.tileArgs, 0, { r: R.pr }); });
+    g.compute(enc, 'stats', p => { p.run('fluid.stats', Math.ceil(this.maxP / 256)); p.ind('fluid.statsGrid', R.tileArgs, 0, { r: R.pr }); });
     g.device.queue.submit([enc.finish()]);
     const [wh, s, ct, S, da, oh] = await Promise.all([g.read(R.WH, 0, 64, Uint32Array), g.read(R.stat, 0, 32, Uint32Array), g.read(R.CT, 0, 16, Uint32Array), g.read(R.S), g.read(R.DA, 0, 16, Uint32Array), g.read(R.OH, 0, 32, Uint32Array)]);
     this.count = ct[0];

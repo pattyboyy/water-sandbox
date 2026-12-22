@@ -27,7 +27,7 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
   let j = DEW0 + 2u * (atomicAdd(&GN[1], 1u) % u32(MAXD)); if (gDrop[j].w > 0.0) { return; } var a = p + (at - 0.5) * 0.9; a -= n * sol(a); gDrop[j] = vec4f(a * P.h, 0.0028 + 0.0022 * rnd()); gDrop[j + 1u] = vec4f(0.0, 0.0, 0.0, f32(STONE));
 }
 //#kernel bodies
-//#use P:u bodies:r phiTex:t mistTex:t smp:s damp:rw out:w gDrop:rw GN:a
+//#use P:u bodies:u phiTex:t mistTex:t smp:s damp:rw out:w gDrop:rw GN:a
 /// Drops left on a patch of n of them on average.
 fn dew(b: Body, k: u32, uv: vec2f, want: f32) {
   let m = min(u32(want + rnd()), 5u); for (var a = 0u; a < m; a++) { let j = DEW0 + 2u * (atomicAdd(&GN[1], 1u) % u32(MAXD)); if (gDrop[j].w > 0.0) { continue; }

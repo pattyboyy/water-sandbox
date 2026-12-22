@@ -9,7 +9,7 @@ fn ext() -> vec2f { return Nf.xz * P.h + 2.0 * REACH; }
 //#use P:u OH:rw
 @compute @workgroup_size(1) fn main() { OH[2] = min(OH[5], u32(MAXO)); OH[4] = 48u; OH[5] = 0u; OH[6] = 0u; OH[7] = 0u; if (P.h < 0.0) { OH[1] = u32(ext().x); } }
 //#kernel move
-//#use P:u CT:a pos:rw vel:rw aff:rw outP:r outV:r outP2:rw outV2:rw OH:a wetA:a phiTex:t foamTex:t smp:s
+//#use P:u CT:a pos:rw vel:rw aff:rw outP:r outP2:rw OH:a wetA:a phiTex:t foamTex:t smp:s
 fn deposit(xz: vec2f) { // one particle lands as five uneven drops
   let t = ext() / vec2f(f32(WX), f32(WY)); let mm = P.h * P.h * P.h * 125.0 / (t.x * t.y);
   for (var k = 0; k < 5; k++) {
@@ -18,9 +18,9 @@ fn deposit(xz: vec2f) { // one particle lands as five uneven drops
   }
 }
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= atomicLoad(&OH[2])) { return; } let q = outP[i]; if (q.w <= 0.0) { return; }
-  var id = q.w; if (id < 2.0) { let air = 1.0 - (1.0 - 0.7 * smoothstep(2.0, 6.5, length(outV[i].xyz))) * exp(-2.0 * textureSampleLevel(foamTex, smp, (q.xyz / P.h - vec3f(0.0, 3.0, 0.0)) / Nf, 0.0).x); id = 2.0 + floor(air * 15.0) + fract(id); } // takes its air bubbles along, and pulls in more the faster it is thrown: whole part 2..17
-  let dt = P.dt; let L = Nf * P.h; let G = P.rim * P.h; /* top of the glass */ let p0 = q.xyz; let ov = outV[i]; let big = ov.w > 0.5; var sz = ov.w;
+  let i = g.x; if (i >= atomicLoad(&OH[2])) { return; } let q = outP[i * 2u]; if (q.w <= 0.0) { return; }
+  var id = q.w; if (id < 2.0) { let air = 1.0 - (1.0 - 0.7 * smoothstep(2.0, 6.5, length(outP[i * 2u + 1u].xyz))) * exp(-2.0 * textureSampleLevel(foamTex, smp, (q.xyz / P.h - vec3f(0.0, 3.0, 0.0)) / Nf, 0.0).x); id = 2.0 + floor(air * 15.0) + fract(id); } // takes its air bubbles along, and pulls in more the faster it is thrown: whole part 2..17
+  let dt = P.dt; let L = Nf * P.h; let G = P.rim * P.h; /* top of the glass */ let p0 = q.xyz; let ov = outP[i * 2u + 1u]; let big = ov.w > 0.5; var sz = ov.w;
   seed = hash(i * 13u + P.frame * 2654435761u); var v0 = ov.xyz; if (sz > 1.97) { sz = 1.95; let a = rnd3() + rnd3() - 1.0; v0 += a * vec3f(1.0, 0.6, 1.0) * (0.05 + 0.035 * length(v0)); } // jets fan out as they break up
   if (big) { sz = max(sz - dt * 3.2, 1.0); } // 2..1: still a coherent lump of water .. spray
   var v = (v0 + P.gravity.xyz * dt) * exp(-dt * select(0.9, 0.15, big));
@@ -56,19 +56,19 @@ fn deposit(xz: vec2f) { // one particle lands as five uneven drops
     if (!big || sp < 1.0 || rnd() > 0.6) { return; }
     let a = rnd() * 2.0 * PI; let o = sp * mix(0.05, 0.35, rnd()); v = vec3f(v.x * 0.25 + cos(a) * o, sp * mix(0.1, 0.36, rnd()), v.z * 0.25 + sin(a) * o); sz = 0.12 + 0.3 * rnd(); p.y = fy + 0.004; // small splash
   }
-  let j = atomicAdd(&OH[5], 1u); outP2[j] = vec4f(p, id); outV2[j] = vec4f(v, sz);
+  let j = atomicAdd(&OH[5], 1u); outP2[j * 2u] = vec4f(p, id); outP2[j * 2u + 1u] = vec4f(v, sz);
 }
 //#kernel end
 //#use P:u CT:rw args:rw
 @compute @workgroup_size(1) fn main() { CT[0] = min(CT[0], u32(MAXP)); args[0] = (CT[0] + 255u) / 256u; if (P.h < 0.0) { args[0] = u32(ext().x); } }
 //#kernel cloud
-//#use P:u outP:r outV:r OH:r cloudA:a cloudV:a
+//#use P:u outP:r OH:r cloudA:a cloudV:a
 // Coarse density of the drops in flight, so that dense jets shade themselves. 96x64x64 cells of about 8 cm.
 // cloudV: momentum, and in the last entry the number of drops (upper half) and their air (lower half).
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= min(OH[5], u32(MAXO))) { return; } let q = outP[i]; let S = vec3f(96.0, 64.0, 64.0); let L = Nf * P.h;
+  let i = g.x; if (i >= min(OH[5], u32(MAXO))) { return; } let q = outP[i * 2u]; let S = vec3f(96.0, 64.0, 64.0); let L = Nf * P.h;
   let x = (q.xyz - vec3f(-1.28, GY, -1.28)) / vec3f(L.x + 2.56, 5.12, L.z + 2.56) * S - 0.5; let b = floor(x); let f = x - b;
-  let m = vec3i(round(x)); if (q.w > 0.0 && all(m >= vec3i(0)) && all(vec3f(m) < S)) { let j = (m.x + 96 * (m.y + 64 * m.z)) * 4; let v = vec3i(outV[i].xyz * 64.0); atomicAdd(&cloudV[j], v.x); atomicAdd(&cloudV[j + 1], v.y); atomicAdd(&cloudV[j + 2], v.z); atomicAdd(&cloudV[j + 3], 65536 + clamp(i32(q.w) - 2, 0, 15)); }
+  let m = vec3i(round(x)); if (q.w > 0.0 && all(m >= vec3i(0)) && all(vec3f(m) < S)) { let j = (m.x + 96 * (m.y + 64 * m.z)) * 4; let v = vec3i(outP[i * 2u + 1u].xyz * 64.0); atomicAdd(&cloudV[j], v.x); atomicAdd(&cloudV[j + 1], v.y); atomicAdd(&cloudV[j + 2], v.z); atomicAdd(&cloudV[j + 3], 65536 + clamp(i32(q.w) - 2, 0, 15)); }
   for (var k = 0u; k < 8u; k++) { let o = vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); let n = vec3i(b) + vec3i(o); if (any(n < vec3i(0)) || any(vec3f(n) >= S)) { continue; } let w = mix(1.0 - f, f, vec3f(o)); atomicAdd(&cloudA[u32(n.x + 96 * (n.y + 64 * n.z))], u32(w.x * w.y * w.z * 256.0)); }
 }
 //#kernel cloudMap

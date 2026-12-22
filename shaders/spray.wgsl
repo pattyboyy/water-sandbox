@@ -100,10 +100,10 @@ fn seen(p: vec2f, d: f32) -> f32 {
   let c = piece(p.w, k, v); return drop(onto(p.xyz + c.xyz, 0.9) * P.h, v, c.w, f32(e >> 24u) / 255.0, 1.0, corner(vi));
 }
 //#kernel spill
-//#use V:u P:u outP:r outV:r outA:r tDepth:t light:r skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
+//#use V:u P:u outP:r outA:r tDepth:t light:r skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
 // The same droplets once they have left the tank; splashes off the ground are single small drops.
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
-  let i = min(ii, u32(MAXO) - 1u); let q = outP[i]; let v = outV[i]; let k = vi / 6u; if (ii >= u32(MAXO) || q.w <= 0.0 || (v.w < 0.5 && k > 0u) || (v.w > 0.5 && outA[i] < 0.02)) { var o: VO; o.pos = vec4f(9.0, 9.0, 0.0, 1.0); return o; }
+  let i = min(ii, u32(MAXO) - 1u); let q = outP[i * 2u]; let v = outP[i * 2u + 1u]; let k = vi / 6u; if (ii >= u32(MAXO) || q.w <= 0.0 || (v.w < 0.5 && k > 0u) || (v.w > 0.5 && outA[i] < 0.02)) { var o: VO; o.pos = vec4f(9.0, 9.0, 0.0, 1.0); return o; }
   let fresh = clamp(v.w - 1.0, 0.0, 1.0); let c = piece(fract(q.w), k, v.xyz);
   var d = drop(onto(q.xyz / P.h + c.xyz, 0.9) * P.h, v.xyz, c.w * select(1.0 + fresh * 1.5, 0.35 + v.w, v.w < 0.5), select(1.0, outA[i], v.w > 0.5), 1.0, corner(vi));
   // water that has just crossed the rim is still clear and takes the colour of the water below it

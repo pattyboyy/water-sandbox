@@ -1,6 +1,6 @@
 //#include scene.wgsl
 //#kernel photons
-//#use V:u bodies:r phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 smp:s photon:rw
+//#use V:u bodies:u phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 smp:s photon:rw
 // A lattice of sun rays is refracted through the water until it lands on something opaque.
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
   let n = u32(V.pn); if (any(g.xy >= vec2u(n))) { return; }
@@ -21,7 +21,7 @@
   let j = (g.x + g.y * n) * 2u; photon[j] = vec4f(ro, id); photon[j + 1u] = vec4f(T, wet);
 }
 //#kernel pick
-//#use V:u bodies:r phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 smp:s pickOut:rw
+//#use V:u bodies:u phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 smp:s pickOut:rw
 @compute @workgroup_size(1) fn main() {
   let rd = normalize(V.pickDir.xyz); let ro = V.eye.xyz; let h = hitOpaque(ro, rd, 1e3); let w = hitWater(ro, rd, h.t, insideWater(ro), 300);
   pickOut[0] = vec4f(ro + rd * h.t, f32(h.id)); pickOut[1] = vec4f(ro + rd * w.t, f32(w.kind)); pickOut[2] = vec4f(rd, 0.0);

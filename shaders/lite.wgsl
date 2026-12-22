@@ -58,7 +58,7 @@ fn cloudy(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, T: ptr<function, vec3f>
 }
 
 //#kernel trace
-//#use V:u bodies:r phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 smp:s smpR:s skyTex:t light:r noiseTex:t dampTex:t cauFloor:t cauGround:t cauLight:t out:w outT:w
+//#use V:u bodies:u phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 smp:s smpR:s skyTex:t light:r noiseTex:t dampTex:t cauFloor:t cauGround:t cauLight:t out:w outT:w
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
   let sz = vec2u(V.res.xy); if (any(g.xy >= sz)) { return; } seed = hash(g.x + hash(g.y + hash(V.frame)));
   let uv = ((vec2f(g.xy) + 0.5 + V.jit.xy) * V.res.zw * 2.0 - 1.0) * vec2f(1.0, -1.0); var rd = normalize(V.fwd.xyz + V.right.xyz * uv.x + V.up.xyz * uv.y); var ro = V.eye.xyz;

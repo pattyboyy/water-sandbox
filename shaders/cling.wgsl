@@ -11,7 +11,7 @@
 const KIN = DEW0 + 2u * u32(MAXD); const DVOL = 8e12;
 fn vn3(p: vec3f) -> f32 { let i = vec3i(floor(p)); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); var r = 0.0; for (var k = 0; k < 8; k++) { let o = vec3i(k & 1, (k >> 1) & 1, k >> 2); let w = mix(1.0 - u, u, vec3f(o)); let n = i + o; r += w.x * w.y * w.z * f32(hash(u32(n.x) + hash(u32(n.y) + hash(u32(n.z)))) >> 8u) / 16777216.0; } return r; }
 //#kernel kin
-//#use P:u bodies:r gDrop:rw
+//#use P:u bodies:u gDrop:rw
 // Acceleration of each object, from its speed now and one frame ago.
 @compute @workgroup_size(24) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= P.nBodies) { return; } let b = bodies[g.x]; let i = KIN + g.x * 2u; let old = gDrop[i]; var a = (b.v.xyz - old.xyz) / max(P.frameDt, 1e-4) * step(0.5, old.w); let l = length(a); if (l > 60.0) { a *= 60.0 / l; }
@@ -33,7 +33,7 @@ fn vn3(p: vec3f) -> f32 { let i = vec3i(floor(p)); let f = fract(p); let u = f *
   if (to >= 0) { atomicAdd(&gGain[MAXG + to], u32(d.w * d.w * d.w * DVOL)); atomicOr(&gGain[MAXG + i32(i)], 0x80000000u); }
 }
 //#kernel run
-//#use P:u bodies:r phiTex:t solidTex:t noiseTex:t smp:s smpR:s gBin:a gDrop:rw gGain:rw GN:a wpos:rw wvel:rw WH:a damp:rw
+//#use P:u bodies:u phiTex:t solidTex:t noiseTex:t smp:s smpR:s gBin:a gDrop:rw gGain:rw GN:a wpos:rw wvel:rw WH:a damp:rw
 fn locN(b: Body, p: vec3f) -> vec3f { let e = vec2f(1.0, -1.0) * 0.004 * b.he.w; return normalize(e.xyy * bodyLocal(b, p + e.xyy) + e.yyx * bodyLocal(b, p + e.yyx) + e.yxy * bodyLocal(b, p + e.yxy) + e.xxx * bodyLocal(b, p + e.xxx) + vec3f(1e-9)); }
 fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / P.h / Nf, 0.0).x * P.h; }
 fn solN(p: vec3f) -> vec3f { let e = vec2f(0.5 * P.h, 0.0); return normalize(vec3f(sol(p + e.xyy) - sol(p - e.xyy), sol(p + e.yxy) - sol(p - e.yxy), sol(p + e.yyx) - sol(p - e.yyx)) + vec3f(0.0, 1e-6, 0.0)); }
@@ -95,7 +95,7 @@ fn onStone(id: u32, i: u32, gain: u32, d: vec4f, e: vec4f) {
   p -= n * bodyLocal(b, p); gDrop[i] = vec4f(p, pow(max(v3, 1e-12), 1.0 / 3.0)); gDrop[i + 1u] = vec4f(v, e.w);
 }
 //#kernel fade
-//#use P:u bodies:r phiTex:t smp:s gBin:a
+//#use P:u bodies:u phiTex:t smp:s gBin:a
 fn rndAt(j: u32) -> f32 { return f32(hash(j + hash(P.frame)) >> 8u) / 16777216.0; } // rounding by chance, else thin water never dries
 // Tracks nothing feeds any more drain, fast while they are deep, then dry up. Blocks without water are given back.
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u) {

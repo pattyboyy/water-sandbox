@@ -50,7 +50,7 @@ fn fineCell(tile: u32, sub: u32, lid: vec3u) -> vec3i {
 //#use out:w
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) { textureStore(out, g, vec4f(2.5, 0.0, 0.0, 0.0)); }
 //#kernel phi
-//#use P:u bandTiles:r src:t solidTex:t smp:s bodies:r outIdx:r phiQi:r out:w
+//#use P:u bandTiles:r src:t solidTex:t smp:s bodies:u outIdx:r phiQi:r out:w
 fn outside(q: vec3i) -> f32 { // the surface just outside, from outer.wgsl
   let g = q + vec3i(QF, QG, QF) * 8; let b = g >> vec3u(3u); if (any(b < vec3i(0)) || any(b >= vec3i(QX, QY, QZ))) { return 2.5; } let s = outIdx[u32(b.x + QX * (b.y + QY * b.z))] & 0xffffu; if (s == 0u) { return 2.5; }
   let l = g & vec3i(7); return phiQi[(s - 1u) * 512u + u32(l.x + 8 * (l.y + 8 * l.z))];
@@ -128,7 +128,7 @@ fn lies(d: f32, sd: f32, q: vec3f, n: vec3f) -> f32 {
   textureStore(out, c, vec4f(d, 0.0, 0.0, 0.0));
 }
 //#kernel drops
-//#use CT:r P:u bodies:r solidTex:t pos:r src:t phiT:t smp:s dropIdx:rw DA:a mistA:a
+//#use CT:r P:u bodies:u solidTex:t pos:r src:t phiT:t smp:s dropIdx:rw DA:a mistA:a
 // Lists particles too isolated to form a surface; the renderer splits each into a few refracting droplets.
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= CT[0]) { return; } let p = pos[i].xyz; if (p.x < 0.0) { return; }

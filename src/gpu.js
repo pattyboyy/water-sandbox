@@ -59,7 +59,8 @@ export class GPU {
     const without = new URLSearchParams(globalThis.location?.search ?? '').get('without')?.split(',') ?? []; // ?without=subgroups,float32-filterable: try the page as on a device that lacks these
     const requiredFeatures = want.filter(f => adapter.features.has(f) && !without.includes(f));
     const L = adapter.limits, requiredLimits = {};
-    for (const k of ['maxBufferSize', 'maxStorageBufferBindingSize', 'maxStorageBuffersPerShaderStage',
+    // Not asked for: more than the usual 8 buffers per shader. Safari on an iPhone rejects such shaders, and this way every other browser does too.
+    for (const k of ['maxBufferSize', 'maxStorageBufferBindingSize',
       'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY',
       'maxStorageTexturesPerShaderStage', 'maxComputeWorkgroupStorageSize', 'maxSampledTexturesPerShaderStage'])
       requiredLimits[k] = L[k];
@@ -156,7 +157,7 @@ export class GPU {
       const e = { binding: i, visibility: V }; names.push(name);
       const type = t || r?.type; const d = `@group(0) @binding(${i}) var`;
       if (this.structs[type]) structs.add(this.structs[type]);
-      if (mode === 'u') { e.buffer = { type: 'uniform' }; src += `${d}<uniform> ${name}: ${type};\n`; }
+      if (mode === 'u') { e.buffer = { type: 'uniform' }; src += `${d}<uniform> ${name}: ${type === 'Body' ? `array<Body, ${r.count}>` : type};\n`; }
       else if (mode === 'r' || mode === 'rw' || mode === 'a') {
         if (!type) throw new Error(`no type for buffer ${name}`);
         e.buffer = { type: mode === 'r' ? 'read-only-storage' : 'storage' };

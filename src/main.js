@@ -14,12 +14,15 @@ app.tick = dt => { app.pre?.(); app.gpu.prof.begin(); if (!app.paused) app.fluid
 /** Deterministic stepping for the test harness. */
 app.advance = async (n, dt = 1 / 60, drawEvery = 1) => { for (let i = 0; i < n; i++) { app.pre?.(); app.gpu.prof.begin(); app.fluid.step(dt); if (i % drawEvery === 0 || i > n - 14) await app.draw(); if (i % 4 === 3) await app.gpu.device.queue.onSubmittedWorkDone(); } await app.gpu.device.queue.onSubmittedWorkDone(); };
 const size = () => { const k = Math.min(devicePixelRatio, app.fluid?.small ? 1.5 : 2); return [innerWidth * k, innerHeight * k]; };
+/** The browser and what it offers, for a report. */
+const about = g => `\n\n${navigator.userAgent}\nformats: ${g.compact ? 'compact' : 'wide'}\nlimits (device/adapter): ${['maxStorageBuffersPerShaderStage', 'maxStorageBuffersInFragmentStage', 'maxStorageBuffersInVertexStage', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage', 'maxUniformBuffersPerShaderStage', 'maxBindingsPerBindGroup', 'maxComputeWorkgroupStorageSize', 'maxComputeInvocationsPerWorkgroup', 'maxBufferSize'].map(k => `${k.slice(3)} ${g.device.limits[k]}/${g.adapter.limits[k]}`).join(', ')}\nfeatures: ${[...g.device.features].join(' ')}\nlanguage: ${[...(navigator.gpu.wgslLanguageFeatures ?? [])].join(' ')}`;
+app.about = () => about(app.gpu); app.copyReport = async (text, button) => { try { await navigator.clipboard.writeText(text); button.textContent = 'Copied'; } catch { button.textContent = 'Please take a screenshot'; } };
 /** Some shaders were rejected: wait for the others, then list all of them with the reasons, so that one report is enough. */
 async function rejected(e) {
   const g = app.gpu; for (let i = 0; i < 120 && g.working.size; i++) { fail(`This browser rejects ${g.failed.size} of ${g.todo} shaders. Checking the others…`); await new Promise(r => setTimeout(r, 250)); }
   const why = new Map(); for (const [k, m] of g.failed) { const t = m.replace(/^WGSL /, '').replaceAll(k, '').replace(/^:\d+: /, '').trim(); why.set(t, [...(why.get(t) ?? []), k]); }
-  const text = `${g.failed.size} of ${g.todo} shaders rejected\n\n` + [...why].map(([t, k]) => `${k.join(', ')}\n${t.slice(0, 420)}`).join('\n\n') + `\n\n${navigator.userAgent}\nformats: ${g.compact ? 'compact' : 'wide'}\nfeatures: ${[...g.device.features].join(' ')}\nlanguage: ${[...(navigator.gpu.wgslLanguageFeatures ?? [])].join(' ')}`;
-  fail(''); const pre = document.createElement('pre'), copy = document.createElement('button'); pre.textContent = text; copy.textContent = 'Copy this report'; copy.onclick = async () => { try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied'; } catch { copy.textContent = 'Please take a screenshot'; } };
+  const text = `${g.failed.size} of ${g.todo} shaders rejected\n\n` + [...why].map(([t, k]) => `${k.join(', ')}\n${t.slice(0, 420)}`).join('\n\n') + `` + about(g);
+  fail(''); const pre = document.createElement('pre'), copy = document.createElement('button'); pre.textContent = text; copy.textContent = 'Copy this report'; copy.onclick = () => app.copyReport(text, copy);
   msg.className = 'report'; msg.append('This browser does not accept some parts of the simulation yet. Please send this report:', copy, pre); console.error(text); throw e;
 }
 app.ready = (async () => {

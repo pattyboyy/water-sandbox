@@ -20,9 +20,9 @@ fn brick(q: vec3f) -> i32 { let b = vec3i(floor(q / 8.0)) + QOb; if (any(b < vec
 //#use OH:r QA:r outArgs:rw
 @compute @workgroup_size(1) fn main() { outArgs[4] = (min(OH[5], u32(MAXO)) + min(QA[0], u32(MAXE)) + 255u) / 256u; outArgs[5] = 1u; outArgs[6] = 1u; }
 //#kernel tally
-//#use P:u OH:r outP:r outV:r edgeP:r QA:r QC:a
+//#use P:u OH:r outP:r edgeP:r QA:r QC:a
 fn item(i: u32) -> vec4f { // drops in flight, then tank water that stands above the handover height; w < 0: skip
-  let nO = min(OH[5], u32(MAXO)); if (i < nO) { let q = outP[i]; if (q.w <= 0.0 || outV[i].w < 0.5) { return vec4f(-1.0); } return vec4f(q.xyz * 2.0 / P.h, 1.0); }
+  let nO = min(OH[5], u32(MAXO)); if (i < nO) { let q = outP[i * 2u]; if (q.w <= 0.0 || outP[i * 2u + 1u].w < 0.5) { return vec4f(-1.0); } return vec4f(q.xyz * 2.0 / P.h, 1.0); }
   let e = i - nO; if (e >= min(QA[0], u32(MAXE))) { return vec4f(-1.0); } let q = edgeP[e]; return vec4f(q.xyz, select(-1.0, 1.0, q.y > Nf.y * 2.0 - 8.0));
 }
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
@@ -30,10 +30,10 @@ fn item(i: u32) -> vec4f { // drops in flight, then tank water that stands above
   let b = brick(q.xyz); if (b >= 0) { atomicAdd(&QC[b], 1u); }
 }
 //#kernel mark
-//#use P:u OH:r outP:r outV:r edgeP:r QA:r QC:a
+//#use P:u OH:r outP:r edgeP:r QA:r QC:a
 // Lone drops stay sprites. Everything else needs its brick, and the neighbours that its kernel reaches into.
 fn item(i: u32) -> vec4f { // drops in flight, then tank water that stands above the handover height; w < 0: skip
-  let nO = min(OH[5], u32(MAXO)); if (i < nO) { let q = outP[i]; if (q.w <= 0.0 || outV[i].w < 0.5) { return vec4f(-1.0); } return vec4f(q.xyz * 2.0 / P.h, 1.0); }
+  let nO = min(OH[5], u32(MAXO)); if (i < nO) { let q = outP[i * 2u]; if (q.w <= 0.0 || outP[i * 2u + 1u].w < 0.5) { return vec4f(-1.0); } return vec4f(q.xyz * 2.0 / P.h, 1.0); }
   let e = i - nO; if (e >= min(QA[0], u32(MAXE))) { return vec4f(-1.0); } let q = edgeP[e]; return vec4f(q.xyz, select(-1.0, 1.0, q.y > Nf.y * 2.0 - 8.0));
 }
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {

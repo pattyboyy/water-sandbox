@@ -21,10 +21,10 @@ fn pk(v: vec4f) -> vec2u { return vec2u(pack2x16float(v.xy), pack2x16float(v.zw)
   let j = u32(at(cellOf(wid.x, lid))) * 2u; if (P.h < 0.0) { return; } binQ[j] = 0u; binQ[j + 1u] = 0u;
 }
 //#kernel bin
-//#use P:u outIdx:r:u32 outList:r:u32 OH:r QA:r outP:r outV:r edgeP:r binQ:a
+//#use P:u outIdx:r:u32 outList:r:u32 OH:r QA:r outP:r edgeP:r binQ:a
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; var q: vec3f; if (QA[4] == 0u) { return; }
-  let nO = min(OH[5], u32(MAXO)); if (i < nO) { let p = outP[i]; if (p.w <= 0.0 || outV[i].w < 0.5) { return; } q = p.xyz * 2.0 / P.h; }
+  let nO = min(OH[5], u32(MAXO)); if (i < nO) { let p = outP[i * 2u]; if (p.w <= 0.0 || outP[i * 2u + 1u].w < 0.5) { return; } q = p.xyz * 2.0 / P.h; }
   else { let e = i - nO; if (e >= min(QA[0], u32(MAXE))) { return; } q = edgeP[e].xyz; }
   let f = floor(q); let j = at(vec3i(f) + QOi); if (j < 0) { return; } let o = vec3u(clamp((q - f) * 64.0, vec3f(0.0), vec3f(63.0)));
   atomicAdd(&binQ[j * 2], 0x1000000u | (o.y << 12u) | o.x); atomicAdd(&binQ[j * 2 + 1], o.z);
@@ -123,6 +123,6 @@ fn outward(g: vec3i) -> vec3i {
 //#use P:u outIdx:r:u32 outList:r:u32 OH:r outP:r fldI:r phiQi:r outA:rw
 // How much of each particle is still to be drawn as drops: those inside the surface are not.
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= min(OH[5], u32(MAXO))) { return; } let j = at(vec3i(floor(outP[i].xyz * 2.0 / P.h)) + QOi); var a = 1.0;
-  if (j >= 0) { a = smoothstep(0.15, 0.7, phiQi[j]) * (1.0 - smoothstep(1.0, 1.8, unpk(fldI[j]).w)); } let q = outP[i].xyz / P.h; let e = max(max(-q.x, q.x - Nf.x), max(-q.z, q.z - Nf.z)); if (j >= 0 && e >= 0.0 && e < 0.7 && q.y > 0.0 && q.y < P.rim) { a = smoothstep(0.36, 0.47, phiQi[j]); } if (outList[0] == 0xffffffffu) { a = 0.0; } outA[i] = a;
+  let i = g.x; if (i >= min(OH[5], u32(MAXO))) { return; } let j = at(vec3i(floor(outP[i * 2u].xyz * 2.0 / P.h)) + QOi); var a = 1.0;
+  if (j >= 0) { a = smoothstep(0.15, 0.7, phiQi[j]) * (1.0 - smoothstep(1.0, 1.8, unpk(fldI[j]).w)); } let q = outP[i * 2u].xyz / P.h; let e = max(max(-q.x, q.x - Nf.x), max(-q.z, q.z - Nf.z)); if (j >= 0 && e >= 0.0 && e < 0.7 && q.y > 0.0 && q.y < P.rim) { a = smoothstep(0.36, 0.47, phiQi[j]); } if (outList[0] == 0xffffffffu) { a = 0.0; } outA[i] = a;
 }

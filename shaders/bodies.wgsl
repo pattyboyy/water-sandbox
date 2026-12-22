@@ -3,7 +3,7 @@
 // Two-way coupled rigid bodies, integrated entirely on the GPU.
 
 //#kernel force
-//#use P:u tiles:r flags:r x:r:f32 bodies:r bodyAcc:a
+//#use P:u tiles:r flags:r x:r:f32 bodies:u bodyAcc:a
 // Pressure impulse on each body: J = -q * rho * h^3 * d(open face fraction).
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
   let c = tileBase(tiles[wid.x]) + vec3i(lid); if (!inb(c)) { return; }

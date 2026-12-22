@@ -368,7 +368,7 @@ fn radiance(ro0: vec3f, rd0: vec3f, first: ptr<function, f32>) -> vec3f {
 }
 
 //#kernel trace
-//#use V:u bodies:r phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 gDrop:r gBin:r smp:s smpR:s skyTex:t light:r noiseTex:t wetTex:t dampTex:t pudTex:t paneTex:t bodyDamp:t cauFloor:t cauGround:t cauLight:t cloudTex:t SE:u seaD0:t seaD1:t seaD2:t seaN0:t seaN1:t seaN2:t fL0:t fL1:t fL2:t fShadow:t litter:t rPrim:r rGrp:r rLM:t rLD:t out:w outT:w
+//#use V:u bodies:u phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 gDrop:r gBin:r smp:s smpR:s skyTex:t light:r noiseTex:t wetTex:t dampTex:t pudTex:t paneTex:t bodyDamp:t cauFloor:t cauGround:t cauLight:t cloudTex:t SE:u seaD0:t seaD1:t seaD2:t seaN0:t seaN1:t seaN2:t fL0:t fL1:t fL2:t fShadow:t litter:t rPrim:r rGrp:r rLM:t rLD:t out:w outT:w
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
   let sz = vec2u(V.res.xy); if (any(g.xy >= sz)) { return; } seed = hash(g.x + hash(g.y + hash(V.frame)));
   let uv = ((vec2f(g.xy) + 0.5 + V.jit.xy) * V.res.zw * 2.0 - 1.0) * vec2f(1.0, -1.0);

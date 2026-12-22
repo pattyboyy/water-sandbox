@@ -33,7 +33,7 @@ var<workgroup> w: array<array<u32, 256>, 2>;
   if (g.x < arrayLength(&dst)) { dst[g.x] = w[a][l] + carry[wid.x]; }
 }
 //#kernel reorder
-//#use CT:r pos:r vel:r aff:r slot:r cellStart:r pos2:rw vel2:rw aff2:rw
+//#use CT:u:vec4u pos:r vel:r aff:r slot:r cellStart:r pos2:rw vel2:rw aff2:rw
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= CT[0]) { return; }
   let s = slot[i]; if (s == 0xffffffffu) { return; }
@@ -180,9 +180,13 @@ fn face(p: vec3f, a: u32, v: f32, C: vec3f, base: vec3i) {
 }
 
 // ============================== grid setup ================================================
+//#kernel wipe
+//#use z:rw:f32 p:rw:f32 idiag:rw
+// The solver starts from zero. Not part of classify: phones allow a shader no more than 8 buffers (tools/lint.mjs counts them).
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) { let c = vec3i(g); if (inb(c)) { let i = idx(c); z[i] = 0.0; p[i] = 0.0; idiag[i] = 0.0; } }
 //#kernel classify
 //#if GHOST
-//#use P:u lag:u gridA:r solidF:r bodies:r flags:rw x:rw:f32 z:rw:f32 p:rw:f32 idiag:rw gridS:rw tiles:rw tileArgs:a tileFlag:rw phiTex:t solidTex:t smp:s
+//#use P:u lag:u gridA:r solidF:r bodies:u flags:rw x:rw:f32 gridS:rw tiles:rw tileArgs:a tileFlag:rw phiTex:t solidTex:t smp:s
 // Where to read the surface for a cell: its centre, pushed out of rocks and bodies that cover it.
 fn probeAt(c: vec3i, near: bool) -> vec3f {
   var q = vec3f(c) + 0.5;
@@ -200,7 +204,7 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
   return q;
 }
 //#else
-//#use P:u gridA:r solidF:r bodies:r flags:rw x:rw:f32 z:rw:f32 p:rw:f32 idiag:rw gridS:rw tiles:rw tileArgs:a tileFlag:rw
+//#use P:u gridA:r solidF:r bodies:u flags:rw x:rw:f32 gridS:rw tiles:rw tileArgs:a tileFlag:rw
 //#endif
 // Dense sweep: open-face fractions (static solids + rigid bodies), cell types, active tiles.
 // GHOST: a cell is liquid when its centre lies below the reconstructed surface (second-order free
@@ -276,7 +280,6 @@ fn bodyFrac(fr0: vec3f, c: vec3i) -> vec3f {
       x[i] = -P.lip * P.gravity.y * P.dt * d;
     }
     //#endif
-    z[i] = 0.0; p[i] = 0.0; idiag[i] = 0.0;
   }
   workgroupBarrier();
   if (l == 0u) {
@@ -334,7 +337,7 @@ fn bodyFrac(fr0: vec3f, c: vec3i) -> vec3f {
   gridU[i] = vec4f(u, bitcast<f32>(ok));
 }
 //#kernel ghost
-//#use P:u lag:u bandTiles:r flags:r bodies:r gridU0:r gfm:rw phiTex:t solidTex:t smp:s
+//#use P:u lag:u bandTiles:r flags:r bodies:u gridU0:r gfm:rw srcA:r:u32 phiTex:t solidTex:t smp:s
 // Where to read the surface for a cell: its centre, pushed out of rocks and bodies that cover it.
 fn probeAt(c: vec3i, near: bool) -> vec3f {
   var q = vec3f(c) + 0.5;
@@ -362,11 +365,11 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
     q -= gridU0[select(j, i, fi)].xyz * lag.k; var s0 = textureSampleLevel(phiTex, smp, q / Nf, 0.0).x; if (s0 >= 0.0) { th[a] = 0.0; continue; }
     for (var k = 1; k <= 4; k++) { let s1 = textureSampleLevel(phiTex, smp, (q + e * f32(k)) / Nf, 0.0).x; if (s1 >= 0.0) { th[a] = (f32(k - 1) + s0 / (s0 - s1)) * 0.25; break; } s0 = s1; }
   }
-  gfm[i] = pack4x8unorm(vec4f(max(th, vec3f(0.12)), 0.0));
+  gfm[i] = pack4x8unorm(vec4f(max(th, vec3f(0.12)), f32(srcA[i] > 0u))); // the last one: an inlet fills this cell, see setup
 }
 //#kernel setup
 //#if GHOST
-//#use P:u tiles:r flags:r gridU:r gridS:r idiag:rw r:rw:f32 gridA:r srcA:r:u32 gfm:r
+//#use P:u tiles:r flags:r gridU:r gridS:r idiag:rw r:rw:f32 gridA:r gfm:r
 //#else
 //#use P:u tiles:r flags:r gridU:r gridS:r idiag:rw r:rw:f32 gridA:r srcA:r:u32
 //#endif
@@ -390,7 +393,12 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
     //#endif
     if (near) { div += (1.0 - ap) * gridS[j][a]; }
   }
-  if (srcA[i] > 0u) { // an inlet below the surface adds volume: the water around it has to make room, or it would only pack tighter
+  //#if GHOST
+  let inlet = unpack4x8unorm(gfm[i]).w > 0.5;
+  //#else
+  let inlet = srcA[i] > 0u;
+  //#endif
+  if (inlet) { // an inlet below the surface adds volume: the water around it has to make room, or it would only pack tighter
     div -= clamp((f32(gridA[i * 8u + 7u]) - 8.0) * 0.125, 0.0, 1.0) * P.h / P.frameDt;
   }
   if (P.blast.w > 0.0) { // underwater burst: a volume source opens a gas cavity (a velocity kick would be projected away)
@@ -491,7 +499,7 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
 
 // ============================== grid -> particles =========================================
 //#kernel g2p
-//#use P:u CT:r pos:rw vel:rw aff:rw gridU:r gridU0:r bodies:r outP:rw outV:rw OH:a solidTex:t cohT:t smp:s
+//#use P:u CT:u:vec4u pos:rw vel:rw aff:rw gridU:r gridU0:r bodies:u outP:rw OH:a solidTex:t cohT:t smp:s
 struct Smp { v: f32, g: vec3f, v0: f32, wet: f32 };
 fn comp(p: vec3f, a: u32) -> Smp { // value, gradient (per cell) and pre-force value of one component
   var g = p - 0.5; g[a] = p[a]; let b = floor(g); let f = g - b; let bi = vec3i(b); var s: Smp;
@@ -556,10 +564,10 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
     if (d < 0.05) { let n = bodyNormal(B, m); p += n * min(0.05 - d, 1.0); let rel = v - bodyVel(B, m); v -= min(dot(rel, n), 0.0) * n; }
   }
   if (P.open > 0u && p.y > Nf.y - 1.5) { // over the rim: hand it to spill.wgsl
-    let j = atomicAdd(&OH[5], 1u); if (j < u32(MAXO)) { outP[j] = vec4f(p * P.h, 1.0 + clamp(p0.w, 0.0, 0.999)); outV[j] = vec4f(mix(pic, v, free), 2.0 - free); pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return; }
+    let j = atomicAdd(&OH[5], 1u); if (j < u32(MAXO)) { outP[j * 2u] = vec4f(p * P.h, 1.0 + clamp(p0.w, 0.0, 0.999)); outP[j * 2u + 1u] = vec4f(mix(pic, v, free), 2.0 - free); pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return; }
   }
   if (p.y > P.rim && (any(p.xz < vec2f(0.0)) || any(p.xz > Nf.xz))) { // over the side
-    let j = atomicAdd(&OH[5], 1u); if (j < u32(MAXO)) { outP[j] = vec4f(p * P.h, 1.0 + clamp(p0.w, 0.0, 0.999)); outV[j] = vec4f(mix(pic, v, free), 2.0 - free); pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return; }
+    let j = atomicAdd(&OH[5], 1u); if (j < u32(MAXO)) { outP[j * 2u] = vec4f(p * P.h, 1.0 + clamp(p0.w, 0.0, 0.999)); outP[j * 2u + 1u] = vec4f(mix(pic, v, free), 2.0 - free); pos[i] = vec4f(-1.0, 0.0, 0.0, 0.0); return; }
   }
   let lo = p < vec3f(eps); let hi = p > Nf - eps;
   v = select(v, max(v, vec3f(0.0)), lo); v = select(v, min(v, vec3f(0.0)), hi);
@@ -602,7 +610,7 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
 
 // ============================== diagnostics ===============================================
 //#kernel stats
-//#use P:u CT:r pos:r vel:r tiles:r tileArgs:r gridA:r restRho:r flags:r r:r:f32 S:r:f32 stat:a
+//#use P:u CT:r pos:r vel:r stat:a
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x;
   if (i < CT[0] && pos[i].x >= 0.0) {
