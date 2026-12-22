@@ -15,7 +15,8 @@ fn tri(p: vec3f, s: f32, w: vec3f, l: f32) -> vec4f {
 }
 /// Stone as in rock.wgsl, without what is finer than a pixel of the phone: three kinds that run into each other, rust, dark and pale minerals, cracks. Wet stone is dark and strongly coloured.
 fn stone(p: vec3f, n0: vec3f, fw: f32) -> vec4f {
-  let q = pow(abs(n0), vec3f(4.0)); let w = q / (q.x + q.y + q.z); let lod = max(log2(fw * 1024.0) - 0.5, 0.0); let b = tri(p, 0.21, w, max(lod - 2.0, 0.0)); let a = tri(p, 0.8, w, lod); let c = tri(p, 2.6, w, lod + 1.7).rg;
+  let q = pow(abs(n0), vec3f(4.0)); let w = q / (q.x + q.y + q.z); let lod = max(log2(fw * 1024.0) - 0.5, 0.0); let b = tri(p, 0.21, w, max(lod - 2.0, 0.0)); let c = tri(vec3f(0.81 * p.x - 0.59 * p.y, 0.59 * p.x + 0.81 * p.y, p.z + 0.5 * p.y), 2.6, w, lod + 1.7); let a = tri(p + (c.arg - 0.47) * 0.035, 0.8, w, lod); // the fine pattern is turned against the axes and shifts the coarse one: jagged edges, and no bars where the stone bends
+ 
   let kind = smoothstep(0.36, 0.60, b.a + 0.25 * (a.r - 0.5)); var alb = mix(vec3f(0.190, 0.187, 0.178), vec3f(0.400, 0.268, 0.142), kind);
   alb = mix(alb, vec3f(0.44, 0.375, 0.275), 0.7 * smoothstep(0.54, 0.78, a.r + 0.08 + 0.08 * sin(p.y * 34.0 + b.r * 22.0))); alb = mix(alb, vec3f(0.33, 0.135, 0.060), 0.55 * smoothstep(0.56, 0.72, b.r + 0.3 * (c.r - 0.49)) * kind);
   alb = mix(alb, alb * vec3f(0.30, 0.31, 0.34), 0.70 * smoothstep(0.39, 0.26, c.g + 0.55 * (a.r - 0.49) + 0.35 * (b.g - 0.44))); alb = mix(alb, alb * 0.6 + vec3f(0.235, 0.215, 0.185), 0.65 * smoothstep(0.50, 0.63, c.g + 0.45 * (a.g - 0.44)));
@@ -38,7 +39,8 @@ fn plain(h: Hit, p: vec3f, fw: f32) -> vec4f { // colour, and how much the surfa
   if (h.id == SOLID) { if (V.metal > 0.5) { return vec4f(vec3f(0.24, 0.243, 0.25), 6.0); } let m = stone(p, h.n, fw); return vec4f(m.rgb, 0.15 + 0.5 * m.w); }
   let b = bodies[h.id - BODY]; let lp = qrot(qinv(b.q), p - b.pos.xyz); let k = i32(b.w.w + 0.5); var c = b.col.rgb;
   if (i32(b.v.w) == 4) { let d = sdDuck(lp / b.he.x).y; if (d > 1.5) { c = vec3f(0.012); } else if (d > 0.5) { c = vec3f(0.85, 0.21, 0.02); } }
-  if (k == 1) { let g = nz(vec2f(lp.x * 0.25, lp.y * 4.6 + lp.z * 5.8), lod); c = mix(vec3f(0.60, 0.385, 0.20), vec3f(0.33, 0.165, 0.07), smoothstep(0.35, 0.75, g.r)) * 0.75; return vec4f(c, 0.4); }
+  if (k == 1) { let v = lp.y * 4.6 + lp.z * 5.8; let l = max(lod - 0.5, 0.0); // timber, soaked by the water it floats in
+    let d = 1.1 * pow(vec3f(0.52, 0.32, 0.16) * (0.72 + 0.34 * nz(vec2f(lp.x * 0.32, v), l).g + 0.22 * nz(vec2f(lp.x * 1.1, v * 2.7), l + 1.5).r), vec3f(1.35)); return vec4f(0.42 * d / (1.0 - 0.5 * d), 0.7); }
   if (k == 2) { return vec4f(c * 0.12, 14.0); }
   if (k == 3) { let s = i32(floor(atan2(lp.z, lp.x) / (2.0 * PI) * 6.0 + 6.0)) % 6; let cols = array<vec3f, 6>(vec3f(0.80, 0.05, 0.04), vec3f(0.85), vec3f(0.02, 0.18, 0.62), vec3f(0.85), vec3f(0.9, 0.55, 0.02), vec3f(0.85)); c = select(cols[s], vec3f(0.85), abs(lp.y) > 0.955 * b.he.x); }
   return vec4f(c, 1.0);
@@ -94,6 +96,11 @@ fn cloudy(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, first: bool, T: ptr<fun
     for (var i = 0; i < 3; i++) { let x = ro + rd * len * (f32(i) + j) / 3.0; S += w * (light[0].rgb * sunIn(x) * (0.055 + 0.25 * pow(max(mu, 0.0), 6.0)) + amb * 0.134 * skyIn(x)) * V.scat.rgb * (1.0 - st) / sg; w *= st; } }
   let R = *T * S; *T *= tr; if (inside) { *T *= exp(-sg * tmax); } return R;
 }
+/// Does the ray come near an object or stone? Only then is it worth following what the water mirrors.
+fn meets(p: vec3f, r: vec3f) -> bool {
+  var m = false; for (var k = 0u; k < V.nBodies; k++) { let d = bodies[k].pos.xyz - p; let a = dot(d, r); let R = bodies[k].he.w; m = m || (a > -R && dot(d, d) - a * a < R * R); }
+  var t = 0.03; for (var i = 0; i < 14 && V.hasSolid > 0u && !m; i++) { let d = solidAt(p + r * t); m = d < 0.02; t += max(d, 0.03); } return m;
+}
 
 //#kernel trace
 //#use V:u bodies:u phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 smp:s smpR:s skyTex:t light:r noiseTex:t dampTex:t cauFloor:t cauGround:t cauLight:t out:w outT:w
@@ -101,25 +108,28 @@ fn cloudy(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, first: bool, T: ptr<fun
   let sz = vec2u(V.res.xy); if (any(g.xy >= sz)) { return; } seed = hash(g.x + hash(g.y + hash(V.frame))); spread = fract(52.9829189 * fract(dot(vec2f(g.xy), vec2f(0.06711056, 0.00583715))) + 0.618034 * f32(V.frame & 1023u));
   let uv = ((vec2f(g.xy) + 0.5 + V.jit.xy) * V.res.zw * 2.0 - 1.0) * vec2f(1.0, -1.0); var rd = normalize(V.fwd.xyz + V.right.xyz * uv.x + V.up.xyz * uv.y); var ro = V.eye.xyz;
   var T = vec3f(1.0); var C = vec3f(0.0); var inside = insideWater(ro); var dist = 0.0; var first = 1e4; var wet = false; let off = 0.12 * V.h; let G = vec3f(V.L.x, V.rim, V.L.z);
-  for (var b = 0; b < 7; b++) {
+  var mir = 0; var mT = vec3f(0.0); var mo = vec3f(0.0); var md = vec3f(0.0); // mir 1: a mirrored ray waits. 2: the same loop follows it for one step
+  for (var b = 0; b < 8; b++) {
+    if (b == 7 || max(T.x, max(T.y, T.z)) < 0.01) { if (mir != 1) { break; } mir = 2; T = mT; ro = mo; rd = md; inside = false; }
     var h = hitOpaque(ro, rd, select(1e4, 50.0, inside)); var bar = h; if (b == 0 && !inside) { bar = hitRim(ro, rd, h.t, 1.1 * length(V.up.xyz) * V.res.w); if (bar.id != NONE && rimA > 0.98) { h = bar; bar.id = NONE; } } else { bar.id = NONE; }
-    let w = hitWater(ro, rd, h.t, inside, select(110, 220, b == 0)); let seg = select(h.t, w.t, w.kind != 0); let p = ro + rd * seg; let fw = (dist + seg) * V.pix;
+    let w = hitWater(ro, rd, h.t, inside, select(select(110, 220, b == 0), 20, mir == 2)); let seg = select(h.t, w.t, w.kind != 0); let p = ro + rd * seg; let fw = (dist + seg) * V.pix;
     if (bar.id != NONE && bar.t < seg) { C += T * rimA * edge(bar.n, ro + rd * bar.t, rd); T *= 1.0 - rimA; }
-    if (V.glass > 0.0 && !inside && b < 3) { let e = boxHit(ro, rd, vec3f(0.0), G); if (e.x < e.y) { for (var k = 0; k < 2; k++) { let t = select(e.y, e.x, k == 0); if (t < 1e-4 || t > seg + 1e-4) { continue; } let n = boxN(ro + rd * t, vec3f(0.0), G); if (abs(n.y) > 0.5) { continue; }
+    if (V.glass > 0.0 && !inside && b < 3 && mir < 2) { let e = boxHit(ro, rd, vec3f(0.0), G); if (e.x < e.y) { for (var k = 0; k < 2; k++) { let t = select(e.y, e.x, k == 0); if (t < 1e-4 || t > seg + 1e-4) { continue; } let n = boxN(ro + rd * t, vec3f(0.0), G); if (abs(n.y) > 0.5) { continue; }
       let f = fresnel(abs(dot(rd, n)), 1.0 / 1.5); let F = 2.0 * f / (1.0 + f); C += T * F * sky(reflect(rd, n), 0.0); T *= (1.0 - F) * vec3f(0.975, 0.99, 0.985); } } }
-    if (b < 4) { C += cloudy(ro, rd, seg, inside, b == 0, &T); }
+    if (b < 4 && mir < 2) { C += cloudy(ro, rd, seg, inside, b == 0, &T); }
     if (b == 0 && (w.kind != 0 || h.id != NONE)) { first = seg; } dist += seg;
     if (w.kind == 0) {
       if (h.id == NONE || (IN_BLACK && h.id == GROUND)) { if (!IN_BLACK || wet) { C += T * (sky(rd, 0.0) + sunLobe(rd, 3000.0)); } }
       else { C += T * shade(h, p, rd, inside, fw); }
-      T = vec3f(0.0); break;
+      T = vec3f(0.0); continue;
     }
+    if (mir == 2) { T *= 0.3; rd = vec3f(rd.x, abs(rd.y) * 0.5 + 0.4, rd.z); break; } // other water in the mirror: only a dim sky, added below
     wet = true; var n = w.n; if (w.kind == 1) { n = ripple(p, n, max(log2(fw * 500.0), 0.0)); } if (inside) { n = -n; } let c0 = dot(rd, n); if (c0 > -0.02) { n = normalize(n - rd * (c0 + 0.02)); }
     let eta = select(1.0 / IOR, IOR, inside); let F = fresnel(-dot(rd, n), eta); let r = reflect(rd, n); if (F >= 0.999) { rd = r; ro = p + n * off; continue; }
     if (w.kind == 1) { foamLod = clamp(log2(fw / max(sqrt(abs(dot(rd, w.n))), 0.3) * f32(textureDimensions(foamMap).x) / V.L.x), 0.0, 4.0); let fc = foamCover(p, w.n);
       if (fc > 0.01) { let up = max(V.sun.y, 0.0) * light[0].rgb + shIrr(vec3f(0.0, 1.0, 0.0)); let E = up * select(0.9, 0.45, inside); C += T * fc * 0.9 / PI * foamTint() * mix(E, vec3f(dot(E, vec3f(0.2126, 0.7152, 0.0722))), 0.6); T *= 1.0 - fc; } }
-    if (!inside) { C += T * F * (sky(r, 0.0) + sunLobe(r, 2500.0)); }
-    T *= 1.0 - F; rd = refract(rd, n, eta); ro = p - n * select(off, 0.0005, w.kind == 2); inside = !inside; if (max(T.x, max(T.y, T.z)) < 0.01) { break; }
+    if (!inside) { let Tm = T * F; if (mir == 0 && w.kind == 1 && max(Tm.x, max(Tm.y, Tm.z)) > 0.025 && meets(p, r)) { mir = 1; mT = Tm; mo = p + n * off; md = r; } else { C += Tm * (sky(r, 0.0) + sunLobe(r, 2500.0)); } }
+    T *= 1.0 - F; rd = refract(rd, n, eta); ro = p - n * select(off, 0.0005, w.kind == 2); inside = !inside;
   }
   C += T * mix((light[0].rgb * V.sun.y + shIrr(vec3f(0.0, 1.0, 0.0))) * 0.05, sky(vec3f(rd.x, abs(rd.y) + 0.02, rd.z), 3.0), smoothstep(-0.3, 0.4, rd.y)); // still between two faces of a sheet
   if (any(C != C)) { C = vec3f(0.0); } textureStore(out, g.xy, vec4f(min(C, vec3f(6000.0)), 1.0)); textureStore(outT, g.xy, vec4f(first, 0.0, 0.0, 0.0));
