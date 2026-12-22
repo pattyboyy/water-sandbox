@@ -39,9 +39,21 @@ fn invI(b: Body, t: vec3f) -> vec3f { // world-space inverse inertia applied to 
   return qrot(b.q, qrot(qinv(b.q), t) / (I * m));
 }
 fn sol(m: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, m / (Nf * P.h), 0.0).x * P.h; }
+var<private> b: Body; var<private> push: vec3f;
+/// One contact: the point r of the body, d inside something with the normal n, the velocity cv and the inverse mass cm.
+fn contact(r: vec3f, n: vec3f, d: f32, cv: vec3f, cm: f32) {
+  let im = b.pos.w; let rel = b.v.xyz + cross(b.w.xyz, r) - cv; let vn = dot(rel, n);
+  push = select(push, n * d, d > length(push));
+  if (vn < 0.0) {
+    let kn = im + cm + dot(cross(invI(b, cross(r, n)), r), n);
+    let jn = -(1.0 + select(0.0, 0.28, vn < -0.5)) * vn / kn * 0.6; var I = n * jn;
+    let vt = rel - n * vn; let lt = length(vt); if (lt > 1e-4) { I -= vt / lt * min(0.35 * jn, lt / kn * 0.6); }
+    b.v = vec4f(b.v.xyz + I * im, b.v.w); b.w = vec4f(b.w.xyz + invI(b, cross(r, I)), b.w.w);
+  }
+}
 @compute @workgroup_size(16) fn main(@builtin(global_invocation_id) g: vec3u) {
   let k = g.x; if (k >= P.nBodies) { return; }
-  var b = bodies0[k]; let im = b.pos.w; let m = 1.0 / max(im, 1e-9);
+  b = bodies0[k]; let im = b.pos.w; let m = 1.0 / max(im, 1e-9);
   let L = Nf * P.h; let h3 = P.h * P.h * P.h * 1000.0;
   // ---- fluid impulse with added-mass stabilisation (stable for bodies lighter than water)
   let J = vec3f(f32(bodyAcc[k * 8u]), f32(bodyAcc[k * 8u + 1u]), f32(bodyAcc[k * 8u + 2u])) / 4096.0 * h3;
@@ -57,39 +69,31 @@ fn sol(m: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, m / (Nf * P.h
   if (P.grab.w > 0.5 && u32(P.grab.w - 0.5) == k) { v = mix(v, clamp((P.grab.xyz - b.pos.xyz) * 9.0, vec3f(-9.0), vec3f(9.0)), 0.35); w *= 0.94; b.dv = vec4f(vec3f(0.0), b.dv.w); }
   var p = b.pos.xyz; b.v = vec4f(v, b.v.w); b.w = vec4f(w, b.w.w);
   // ---- contacts: surface samples against tank walls, static SDF and the other bodies
-  var push = vec3f(0.0);
-  for (var i = 0; i < 32; i++) {
-    let bx = i32(b.v.w) == 1; var d0: vec3f;
+  // First what is within reach at all: most of the time an object floats free, and then no sample is needed.
+  let R = b.he.w * 1.01; let walls = any(p < vec3f(R)) || any(p > L - R); let rock = P.hasSolid > 0u && sol(p) < 1.4 * R + P.h; var mates = 0u;
+  for (var o = 0u; o < P.nBodies; o++) { if (o != k && distance(p, bodies0[o].pos.xyz) <= bodies0[o].he.w + R) { mates |= 1u << o; } }
+  let bx = i32(b.v.w) == 1; let ball = i32(b.v.w) == 0; let some = walls || rock || mates != 0u;
+  for (var i = 0; i < 32 && some; i++) {
+    var d0: vec3f;
     if (i < 26) { var j = i; if (j >= 13) { j++; } d0 = vec3f(vec3i(j % 3, (j / 3) % 3, j / 9) - 1); }
     else { // world-axis directions, so rolling shapes never rest between samples
       if (bx) { break; } var ax = vec3f(0.0); ax[(i - 26) / 2] = select(-1.0, 1.0, (i & 1) == 0); d0 = qrot(qinv(b.q), ax);
     }
-    var lp = d0 * b.he.xyz; if (!bx) { let dn = normalize(d0); lp = dn * b.he.w; for (var q = 0; q < 5; q++) { lp -= dn * bodyLocal(b, lp); } }
+    var lp = d0 * b.he.xyz; if (!bx) { let dn = normalize(d0); lp = dn * b.he.w; if (!ball) { for (var q = 0; q < 5; q++) { lp -= dn * bodyLocal(b, lp); } } }
     else { lp -= normalize(d0) * bodyLocal(b, lp); }
     if (bodyLocal(b, lp) > 0.05 * b.he.w) { continue; }
     let r = qrot(b.q, lp); let x = p + r;
-    var cn = array<vec3f, 9>(); var cd = array<f32, 9>(); var cv = array<vec3f, 9>(); var cm = array<f32, 9>(); var nc = 0;
-    for (var a = 0; a < 3; a++) {
-      if (x[a] < 0.0) { cn[nc] = vec3f(0.0); cn[nc][a] = 1.0; cd[nc] = -x[a]; nc++; }
-      if (x[a] > L[a]) { cn[nc] = vec3f(0.0); cn[nc][a] = -1.0; cd[nc] = x[a] - L[a]; nc++; }
-    }
-    if (P.hasSolid > 0u) {
+    if (walls) { for (var a = 0; a < 3; a++) {
+      if (x[a] < 0.0) { var n = vec3f(0.0); n[a] = 1.0; contact(r, n, -x[a], vec3f(0.0), 0.0); }
+      if (x[a] > L[a]) { var n = vec3f(0.0); n[a] = -1.0; contact(r, n, x[a] - L[a], vec3f(0.0), 0.0); }
+    } }
+    if (rock) {
       let d = sol(x); if (d < 0.0) { let e = vec2f(P.h * 0.5, 0.0);
-        cn[nc] = normalize(vec3f(sol(x + e.xyy) - sol(x - e.xyy), sol(x + e.yxy) - sol(x - e.yxy), sol(x + e.yyx) - sol(x - e.yyx)) + vec3f(0.0, 1e-6, 0.0)); cd[nc] = -d; nc++; }
+        contact(r, normalize(vec3f(sol(x + e.xyy) - sol(x - e.xyy), sol(x + e.yxy) - sol(x - e.yxy), sol(x + e.yyx) - sol(x - e.yyx)) + vec3f(0.0, 1e-6, 0.0)), -d, vec3f(0.0), 0.0); }
     }
-    for (var o = 0u; o < P.nBodies && nc < 9; o++) {
-      if (o == k) { continue; } let B = bodies0[o]; if (distance(x, B.pos.xyz) > B.he.w) { continue; }
-      let d = bodySdf(B, x); if (d < 0.0) { cn[nc] = bodyNormal(B, x); cd[nc] = -d * 0.5; cv[nc] = bodyVel(B, x); cm[nc] = B.pos.w; nc++; }
-    }
-    for (var c = 0; c < nc; c++) {
-      let n = cn[c]; let rel = b.v.xyz + cross(b.w.xyz, r) - cv[c]; let vn = dot(rel, n);
-      push = select(push, n * cd[c], cd[c] > length(push));
-      if (vn < 0.0) {
-        let kn = im + cm[c] + dot(cross(invI(b, cross(r, n)), r), n);
-        let jn = -(1.0 + select(0.0, 0.28, vn < -0.5)) * vn / kn * 0.6; var I = n * jn;
-        let vt = rel - n * vn; let lt = length(vt); if (lt > 1e-4) { I -= vt / lt * min(0.35 * jn, lt / kn * 0.6); }
-        b.v = vec4f(b.v.xyz + I * im, b.v.w); b.w = vec4f(b.w.xyz + invI(b, cross(r, I)), b.w.w);
-      }
+    for (var u = mates; u != 0u; u &= u - 1u) {
+      let B = bodies0[countTrailingZeros(u)]; if (distance(x, B.pos.xyz) > B.he.w) { continue; }
+      let d = bodySdf(B, x); if (d < 0.0) { contact(r, bodyNormal(B, x), -d * 0.5, bodyVel(B, x), B.pos.w); }
     }
   }
   p += b.v.xyz * P.dt + push * 0.6;

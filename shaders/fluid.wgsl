@@ -168,15 +168,27 @@ fn face(p: vec3f, a: u32, v: f32, C: vec3f, base: vec3i) {
 }
 //#kernel p2gRho
 //#use CT:r pos:r gridA:a
-@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= CT[0]) { return; }
-  let p = pos[i].xyz; if (p.x < 0.0) { return; }
-  let q = p - 0.5; let b = floor(q); let f = q - b; let bi = vec3i(b);
-  for (var k = 0u; k < 8u; k++) {
-    let o = vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); let n = bi + vec3i(o); if (!inb(n)) { continue; }
-    let w3 = mix(1.0 - f, f, vec3f(o)); atomicAdd(&gridA[idx(n) * 8u + 6u], i32(w3.x * w3.y * w3.z * 65536.0));
+// Density and number of parcels per cell. They have moved since they were sorted, but 256 in a row still lie close together: each group adds up its own share
+// in fast memory over the box they fill, and only the totals touch the shared grid. Where the water is torn and the box gets too large, parcels write there directly.
+const ROOM = 1536u;
+var<workgroup> far: array<atomic<i32>, 6>; var<workgroup> sumR: array<atomic<i32>, ROOM>; var<workgroup> sumN: array<atomic<i32>, ROOM>;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
+  let i = g.x; var p = vec3f(-1.0); if (i < CT[0]) { p = pos[i].xyz; } let live = p.x >= 0.0; let q = p - 0.5; let b = floor(q); let f = q - b; let bi = vec3i(b);
+  if (live) { for (var a = 0u; a < 3u; a++) { atomicMax(&far[a], 4096 - bi[a]); atomicMax(&far[a + 3u], 4096 + bi[a] + 2); } }
+  workgroupBarrier();
+  let lo = 4096 - vec3i(atomicLoad(&far[0]), atomicLoad(&far[1]), atomicLoad(&far[2])); let sz = vec3i(atomicLoad(&far[3]), atomicLoad(&far[4]), atomicLoad(&far[5])) - 4096 - lo; let n3 = vec3u(max(sz, vec3i(0))); let near = n3.x * n3.y <= ROOM && n3.x * n3.y * n3.z <= ROOM;
+  if (live) {
+    for (var k = 0u; k < 8u; k++) {
+      let o = vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); let n = bi + vec3i(o); if (!inb(n)) { continue; } let w3 = mix(1.0 - f, f, vec3f(o)); let w = i32(w3.x * w3.y * w3.z * 65536.0);
+      if (near) { let e = n - lo; atomicAdd(&sumR[e.x + sz.x * (e.y + sz.y * e.z)], w); } else { atomicAdd(&gridA[idx(n) * 8u + 6u], w); }
+    }
+    let c = vec3i(p); if (near) { let e = c - lo; atomicAdd(&sumN[e.x + sz.x * (e.y + sz.y * e.z)], 1); } else { atomicAdd(&gridA[idx(c) * 8u + 7u], 1); }
   }
-  atomicAdd(&gridA[idx(vec3i(p)) * 8u + 7u], 1);
+  workgroupBarrier(); if (!near) { return; }
+  for (var k = l; k < n3.x * n3.y * n3.z; k += 256u) {
+    let w = atomicLoad(&sumR[k]); let n = atomicLoad(&sumN[k]); if (w == 0 && n == 0) { continue; } let j = idx(lo + vec3i(vec3u(k % n3.x, (k / n3.x) % n3.y, k / (n3.x * n3.y)))) * 8u;
+    if (w != 0) { atomicAdd(&gridA[j + 6u], w); } if (n != 0) { atomicAdd(&gridA[j + 7u], n); }
+  }
 }
 
 // ============================== grid setup ================================================
