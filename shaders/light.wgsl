@@ -38,13 +38,17 @@ fn ripple(p: vec3f, n: vec3f, lod: f32) -> vec3f { // sub-grid capillary detail
         + vec2f(nz(b + vec2f(0.0, e), lod).r - nz(b - vec2f(0.0, e), lod).r, nz(b + vec2f(e, 0.0), lod).r - nz(b - vec2f(e, 0.0), lod).r);
   return normalize(n - vec3f(g.x, 0.0, g.y) * V.ripple * abs(n.y));
 }
-fn hitRim(ro: vec3f, rd: vec3f, tm: f32) -> Hit { // polished pane edges
-  var h = Hit(tm, vec3f(0.0, 1.0, 0.0), NONE); if (V.glass <= 0.0) { return h; } let L = vec3f(V.L.x, V.rim, V.L.z); let w = 0.007; let e = boxHit(ro, rd, vec3f(-w), L + w); if (e.x > e.y || e.y < 0.0) { return h; }
+var<private> rimA: f32; // how much of the pixel the bar last hit covers
+/// Polished pane edges. From afar a bar is thinner than a traced pixel and most rays miss it, which draws a dashed line: make it a little wider than one and that much fainter.
+fn hitRim(ro: vec3f, rd: vec3f, tm: f32, px: f32 /* half a traced pixel at a distance of 1 m, or 0 for bars as they are */) -> Hit {
+  var h = Hit(tm, vec3f(0.0, 1.0, 0.0), NONE); if (V.glass <= 0.0) { return h; } let L = vec3f(V.L.x, V.rim, V.L.z); var w = max(0.007, px * (length(ro - L * 0.5) + length(L) * 0.5)); let e = boxHit(ro, rd, vec3f(-w), L + w); if (e.x > e.y || e.y < 0.0) { return h; }
   for (var k = 0; k < 8; k++) {
     var lo: vec3f; var hi: vec3f; let a = f32(k & 1); let b = f32((k >> 1) & 1);
+    var c0 = vec3f(a * L.x, 0.0, b * L.z); var ax = vec3f(0.0, 1.0, 0.0); if (k > 5) { c0 = vec3f(a * L.x, L.y, 0.0); ax = vec3f(0.0, 0.0, 1.0); } else if (k > 3) { c0 = vec3f(0.0, L.y, a * L.z); ax = vec3f(1.0, 0.0, 0.0); }
+    let across = rd - ax * dot(rd, ax); w = max(0.007, px * clamp(dot(c0 - ro, across) / max(dot(across, across), 1e-4), 0.0, 60.0));
     if (k < 4) { let c = vec2f(a * L.x, b * L.z); lo = vec3f(c.x - w, 0.0, c.y - w); hi = vec3f(c.x + w, L.y, c.y + w); }
     else if (k < 6) { lo = vec3f(0.0, L.y - w, a * L.z - w); hi = vec3f(L.x, L.y + w, a * L.z + w); } else { lo = vec3f(a * L.x - w, L.y - w, 0.0); hi = vec3f(a * L.x + w, L.y + w, L.z); }
-    let q = boxHit(ro, rd, lo, hi); if (q.x < q.y && q.x > 1e-4 && q.x < h.t) { h = Hit(q.x, boxN(ro + rd * q.x, lo, hi), FRAME); }
+    let q = boxHit(ro, rd, lo, hi); if (q.x < q.y && q.x > 1e-4 && q.x < h.t) { h = Hit(q.x, boxN(ro + rd * q.x, lo, hi), FRAME); rimA = 0.007 / w; }
   }
   return h;
 }

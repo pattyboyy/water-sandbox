@@ -1,6 +1,7 @@
 fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 //#kernel taa
-//#use V:u src:t srcT:t hist:t smp:s out:w gridU0:r cloudV:r
+//#use V:u bodies:u src:t srcT:t hist:t smp:s out:w gridU0:r cloudV:r
+//#include sdf.wgsl
 // Temporal antialiasing and upsampling with variance clipping in a tone-compressed space.
 fn enc(c: vec3f) -> vec3f { let k = c / (1.0 + lum(c)); return vec3f(0.25 * k.r + 0.5 * k.g + 0.25 * k.b, 0.5 * k.r - 0.5 * k.b, -0.25 * k.r + 0.5 * k.g - 0.25 * k.b); }
 fn dec(y: vec3f) -> vec3f { let k = max(vec3f(y.x + y.y - y.z, y.x + y.z, y.x - y.y - y.z), vec3f(0.0)); return k / max(1.0 - lum(k), 1e-3); }
@@ -42,6 +43,9 @@ fn onScreen(w: vec3f) -> vec2f { let r = w - V.eye.xyz; return vec2f(dot(r, V.ri
   cur /= ws; m1 /= 9.0; var sd = sqrt(max(m2 / 9.0 - m1 * m1, vec3f(0.0)));
   let nd = (uv * 2.0 - 1.0) * vec2f(1.0, -1.0); let wp = V.eye.xyz + normalize(V.fwd.xyz + V.right.xyz * nd.x + V.up.xyz * nd.y) * near;
   var mv = moved(wp); var bh = u32(abs(textureLoad(srcT, clamp(ip, vec2i(0), vec2i(is) - 1), 0).y)); if (bh == 1u) { bh = 0u; } if (bh > 1u && bh < 256u) { mv = vec4f(0.0, -f32(bh - 2u) / 200.0 * V.simDt, 0.0, 0.0); bh = 0u; } /* a drop on the glass goes its own way, whatever moves behind it */
+  // A floating object carries its own pixels along. Without this its edges and colours started over in every frame and showed the coarse grid of the traced picture.
+  let rim = 0.006 + 2.2 * V.pix * near * os.y / is.y; // the nearest point comes from up to a pixel and a half beside this one
+  for (var k = 0u; k < V.nBodies; k++) { let b = bodies[k]; if (distance(wp, b.pos.xyz) > b.he.w + rim) { continue; } if (bodySdf(b, wp) < rim) { mv = vec4f(bodyVel(b, wp) * V.simDt, 0.0); bh = 0u; break; } }
   if (bh > 0u && mv.w < 1.3) { let m2 = moved((vec3f(vec3u(bh, bh >> 8u, bh >> 16u) & vec3u(255u)) - 0.5) / 254.0 * V.L.xyz); if (m2.w > mv.w) { mv = m2; } } // seen through calm water or against the glass
   // Fast water smears along its way while the shutter is open, for as long as the drops do (0.006 s at normal speed).
   if (mv.w > 0.5) {

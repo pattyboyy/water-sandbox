@@ -296,7 +296,7 @@ fn radiance(ro0: vec3f, rd0: vec3f, first: ptr<function, f32>) -> vec3f {
   var side = 0; var vol = false; var back = false; var P: Path; var b = 0;
   loop {
     turns = b; let looking = clear; var bead = Bead(-1.0, vec3f(0.0), vec3f(0.0), false); if (!inside && b < 3 && side == 0) { bead = hitBead(ro, rd, 1e4); } // the wet pane first: what lies behind it is traced along the bent path only
-    var h = hitAll(ro, rd, select(select(1e4, 50.0, side == 2), bead.t, bead.t > 0.0), inside); if (!inside && b < 3 && side == 0) { let r = hitRim(ro, rd, h.t); if (r.id != NONE) { h = r; } }
+    var h = hitAll(ro, rd, select(select(1e4, 50.0, side == 2), bead.t, bead.t > 0.0), inside); if (!inside && b < 3 && side == 0) { let r = hitRim(ro, rd, h.t, 0.0); if (r.id != NONE) { h = r; } }
     var w: WHit; if (side != 2) { w = hitWater(ro, rd, h.t, inside, select(select(130, 260, clear), 90, side == 1)); } if (w.kind == 1 && !inside && h.id == SOLID && V.metal < 0.5 && inPuddle(ro + rd * w.t, ro + rd * h.t)) { w.kind = 0; } var seg = select(h.t, w.t, w.kind != 0);
     if (side == 2) { let e = max(boxHit(ro, rd, vec3f(0.0), V.L.xyz).y, 0.0); if (h.id == NONE || h.t > e + 0.002) { h.id = NONE; seg = e; } }
     var ts = -1.0; if (AT_SEA && !inside && side == 0) { ts = hitSea(ro, rd, seg, dist, select(24, 56, clear)); if (ts >= 0.0) { seg = ts; } }

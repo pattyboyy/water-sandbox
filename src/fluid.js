@@ -346,7 +346,7 @@ export class Fluid {
       const A = R.surfArgs; p.run('surface.args', 1); p.ind('surface.bin', R.args, 0); p.ind('surface.gather', A, 0, { out: R.sA });
       let a = R.sA, b = R.sB;
       for (const ax of [0, 1, 2]) { p.ind('surface.blur', A, 0, { src: a, axis: this.axes[ax], out: b }); [a, b] = [b, a]; }
-      p.run('surface.phiClear', F[0] / 8, F[1] / 8, F[2] / 4, { out: R.phiTex }); p.run('surface.phiClear', F[0] / 8, F[1] / 8, F[2] / 4, { out: R.phiTmp });
+      p.run('surface.phiClear', F[0] / 8, F[1] / 8, F[2] / 4);
       p.ind('surface.phi', A, 0, { src: a, out: R.phiTex, phiQi: this.phiQnow }); 
       for (let i = 0; i < this.cfg.smooth; i++) p.ind('surface.smooth', A, 0, i & 1 ? { src: R.phiTmp, out: R.phiTex } : { src: R.phiTex, out: R.phiTmp });
       if (this.cfg.smooth & 1) [R.phiTex, R.phiTmp] = [R.phiTmp, R.phiTex];

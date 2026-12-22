@@ -64,8 +64,9 @@ fn cloudy(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, T: ptr<function, vec3f>
   let uv = ((vec2f(g.xy) + 0.5 + V.jit.xy) * V.res.zw * 2.0 - 1.0) * vec2f(1.0, -1.0); var rd = normalize(V.fwd.xyz + V.right.xyz * uv.x + V.up.xyz * uv.y); var ro = V.eye.xyz;
   var T = vec3f(1.0); var C = vec3f(0.0); var inside = insideWater(ro); var dist = 0.0; var first = 1e4; var wet = false; let off = 0.12 * V.h; let G = vec3f(V.L.x, V.rim, V.L.z);
   for (var b = 0; b < 7; b++) {
-    var h = hitOpaque(ro, rd, select(1e4, 50.0, inside)); if (b == 0 && !inside) { let r = hitRim(ro, rd, h.t); if (r.id != NONE) { h = r; } }
+    var h = hitOpaque(ro, rd, select(1e4, 50.0, inside)); var bar = h; if (b == 0 && !inside) { bar = hitRim(ro, rd, h.t, 1.1 * length(V.up.xyz) * V.res.w); if (bar.id != NONE && rimA > 0.98) { h = bar; bar.id = NONE; } } else { bar.id = NONE; }
     let w = hitWater(ro, rd, h.t, inside, select(110, 220, b == 0)); let seg = select(h.t, w.t, w.kind != 0); let p = ro + rd * seg; let fw = (dist + seg) * V.pix;
+    if (bar.id != NONE && bar.t < seg) { C += T * rimA * shade(bar, ro + rd * bar.t, rd, false, bar.t * V.pix); T *= 1.0 - rimA; }
     if (V.glass > 0.0 && !inside && b < 3) { let e = boxHit(ro, rd, vec3f(0.0), G); if (e.x < e.y) { for (var k = 0; k < 2; k++) { let t = select(e.y, e.x, k == 0); if (t < 1e-4 || t > seg + 1e-4) { continue; } let n = boxN(ro + rd * t, vec3f(0.0), G); if (abs(n.y) > 0.5) { continue; }
       let f = fresnel(abs(dot(rd, n)), 1.0 / 1.5); let F = 2.0 * f / (1.0 + f); C += T * F * sky(reflect(rd, n), 0.0); T *= (1.0 - F) * vec3f(0.975, 0.99, 0.985); } } }
     if (b < 4) { C += cloudy(ro, rd, seg, inside, &T); }

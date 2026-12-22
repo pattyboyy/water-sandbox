@@ -47,8 +47,8 @@ fn fineCell(tile: u32, sub: u32, lid: vec3u) -> vec3i {
   textureStore(out, c, s * 0.25);
 }
 //#kernel phiClear
-//#use out:w
-@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) { textureStore(out, g, vec4f(2.5, 0.0, 0.0, 0.0)); }
+//#use phiTex:w phiTmp:w
+@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) { textureStore(phiTex, g, vec4f(2.5, 0.0, 0.0, 0.0)); textureStore(phiTmp, g, vec4f(2.5, 0.0, 0.0, 0.0)); }
 //#kernel phi
 //#use P:u bandTiles:r src:t solidTex:t smp:s bodies:u outIdx:r phiQi:r out:w
 fn outside(q: vec3i) -> f32 { // the surface just outside, from outer.wgsl
