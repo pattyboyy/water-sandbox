@@ -71,7 +71,7 @@ export class GPU {
 
   constructor(adapter, device) {
     this.adapter = adapter; this.device = device; this.res = {}; this.kernels = {};
-    this.indirect = new Map(); /* where each kernel last got its group count, for tools/scenes.mjs */ this.defs = {}; this.sources = {}; this.structs = {}; this.errors = []; this.lanes = Infinity; this.busy = 0; this.queue = []; this.working = new Map(); /* shaders being compiled, and since when */ this.took = {};
+    this.indirect = new Map(); /* where each kernel last got its group count, for tools/scenes.mjs */ this.defs = {}; this.sources = {}; this.structs = {}; this.errors = []; this.lanes = Infinity; this.busy = 0; this.queue = []; this.working = new Map(); /* shaders being compiled, and since when */ this.took = {}; this.failed = new Map(); /* shaders this browser rejects, and why */
     this.bgCache = new Map(); this.prof = new Profiler(this);
     device.addEventListener('uncapturederror', e => {
       if (this.errors.length < 20) { this.errors.push(e.error.message); console.error('[gpu]', e.error.message); if (this.errors.length === 1) this.onError?.(e.error.message); }
@@ -180,7 +180,7 @@ export class GPU {
     const errs = info.messages.filter(m => m.type === 'error');
     if (errs.length) {
       const lines = code.split('\n');
-      const txt = errs.slice(0, 6).map(m => `${label}:${m.lineNum}: ${m.message}\n   ${lines[m.lineNum - 1] ?? ''}`).join('\n');
+      const txt = errs.slice(0, 6).map(m => { const l = lines[m.lineNum - 1] ?? '', k = Math.max(0, (m.linePos || 1) - 40); return `${label}:${m.lineNum}: ${m.message}\n   ${l.slice(k, k + 150)}`; }).join('\n'); // the lines are long: only what stands around the place
       this.errors.push(txt); throw new Error('WGSL ' + txt);
     }
     return mod;
@@ -209,7 +209,7 @@ export class GPU {
       const k = { key, names: d.names, bgl: d.layout, module: mod, layout };
       if (/@compute/.test(body)) k.pipeline = await this.device.createComputePipelineAsync(
         { label: key, layout, compute: { module: mod, entryPoint: 'main' } });
-      this.kernels[key] = k; this.took[key] = performance.now() - t0; this.onProgress?.(++this.done, this.todo); } finally { this.working.delete(key); free(); }
+      this.kernels[key] = k; this.took[key] = performance.now() - t0; this.onProgress?.(++this.done, this.todo); } catch (e) { this.failed.set(key, e.message); throw e; } finally { this.working.delete(key); free(); }
     }));
   }
 

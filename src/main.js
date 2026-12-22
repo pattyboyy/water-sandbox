@@ -14,15 +14,23 @@ app.tick = dt => { app.pre?.(); app.gpu.prof.begin(); if (!app.paused) app.fluid
 /** Deterministic stepping for the test harness. */
 app.advance = async (n, dt = 1 / 60, drawEvery = 1) => { for (let i = 0; i < n; i++) { app.pre?.(); app.gpu.prof.begin(); app.fluid.step(dt); if (i % drawEvery === 0 || i > n - 14) await app.draw(); if (i % 4 === 3) await app.gpu.device.queue.onSubmittedWorkDone(); } await app.gpu.device.queue.onSubmittedWorkDone(); };
 const size = () => { const k = Math.min(devicePixelRatio, app.fluid?.small ? 1.5 : 2); return [innerWidth * k, innerHeight * k]; };
+/** Some shaders were rejected: wait for the others, then list all of them with the reasons, so that one report is enough. */
+async function rejected(e) {
+  const g = app.gpu; for (let i = 0; i < 120 && g.working.size; i++) { fail(`This browser rejects ${g.failed.size} of ${g.todo} shaders. Checking the others…`); await new Promise(r => setTimeout(r, 250)); }
+  const why = new Map(); for (const [k, m] of g.failed) { const t = m.replace(/^WGSL /, '').replaceAll(k, '').replace(/^:\d+: /, '').trim(); why.set(t, [...(why.get(t) ?? []), k]); }
+  const text = `${g.failed.size} of ${g.todo} shaders rejected\n\n` + [...why].map(([t, k]) => `${k.join(', ')}\n${t.slice(0, 420)}`).join('\n\n') + `\n\n${navigator.userAgent}\nfeatures: ${[...g.device.features].join(' ')}\nlanguage: ${[...(navigator.gpu.wgslLanguageFeatures ?? [])].join(' ')}`;
+  fail(''); const pre = document.createElement('pre'), copy = document.createElement('button'); pre.textContent = text; copy.textContent = 'Copy this report'; copy.onclick = async () => { try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied'; } catch { copy.textContent = 'Please take a screenshot'; } };
+  msg.className = 'report'; msg.append('This browser does not accept some parts of the simulation yet. Please send this report:', copy, pre); console.error(text); throw e;
+}
 app.ready = (async () => {
   const gpu = app.gpu = await GPU.create(); gpu.onLost = i => { if (retry()) fail('The graphics card dropped the page. Starting again…'); else fail(`The GPU device was lost (${i.message || i.reason}). Reload the page to restart.`); };
   app.quality = pick(Q, gpu.adapter.info); const tooSlow = watcher(app.quality);
-  let from = performance.now(); const show = () => { const s = (performance.now() - from) / 1000, w = [...(gpu.working ?? [])].sort((a, b) => a[1] - b[1]).slice(0, 4).map(([k, t]) => `${k} ${Math.round((performance.now() - t) / 1000)} s`); msg.textContent = `Compiling shaders… ${gpu.done ?? 0} of ${gpu.todo ?? 0}${s > 25 ? `\n${Math.round(s)} seconds so far. Working on: ${w.join(', ')}` : ''}`; };
+  let from = performance.now(); const show = () => { if (app.stopped) return; const s = (performance.now() - from) / 1000, w = [...(gpu.working ?? [])].sort((a, b) => a[1] - b[1]).slice(0, 4).map(([k, t]) => `${k} ${Math.round((performance.now() - t) / 1000)} s`); msg.textContent = `Compiling shaders… ${gpu.done ?? 0} of ${gpu.todo ?? 0}${s > 25 ? `\n${Math.round(s)} seconds so far. Working on: ${w.join(', ')}` : ''}`; };
   gpu.onProgress = show; const clock = setInterval(show, 1000);
   app.fluid = new Fluid(gpu, QUALITY[app.quality]); if (app.fluid.small) gpu.lanes = 4; if (Q.has('lanes')) gpu.lanes = +Q.get('lanes'); [canvas.width, canvas.height] = size();
   app.renderer = new Renderer(gpu, app.fluid, canvas); baseLook = structuredClone(app.renderer.look); await Promise.all([app.renderer.compile(), app.fluid.compile()]); gpu.onProgress = null; clearInterval(clock);
   app.sound = new Sound(app); buildUI(app); bindInput(app); app.load(Q.get('scene') ?? 'dam'); msg.remove(); if (Q.has('test')) document.getElementById('ui').hidden = !Q.has('ui'); else { requestAnimationFrame(loop); setInterval(() => { const r = app.renderer, q = tooSlow(performance.now(), { fps: app.fps ?? 60, coarse: r.opt.scale <= r.opt.minScale * 1.1, paused: app.paused || document.hidden }); if (q) app.onSlow?.(q); }, 500); } return 'ok';
-})().catch(e => { if (retry()) fail('The graphics card dropped the page while it was starting. Trying again…'); else fail(e.message); console.error(e); throw e; });
+})().catch(async e => { app.stopped = true; const g = app.gpu; if (g?.failed.size) return rejected(e); if (retry()) fail('The graphics card dropped the page while it was starting. Trying again…'); else fail(e.message); console.error(e); throw e; });
 // Frame pacing: draw on every n-th display refresh, never queue more than two frames, and trade render
 // resolution for speed. An uncapped loop would keep the GPU at 100% and starve every other program.
 const pace = app.pace = { target: 60, hz: 60, every: 1, inflight: 0, gaps: [], n: 0, wait: 30 };
