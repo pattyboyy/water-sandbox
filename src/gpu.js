@@ -58,15 +58,24 @@ export class GPU {
       'texture-formats-tier1', 'texture-formats-tier2', 'bgra8unorm-storage'];
     const without = new URLSearchParams(globalThis.location?.search ?? '').get('without')?.split(',') ?? []; // ?without=subgroups,float32-filterable: try the page as on a device that lacks these
     const requiredFeatures = want.filter(f => adapter.features.has(f) && !without.includes(f));
-    for (const f of ['texture-formats-tier1'])
-      if (!adapter.features.has(f)) throw new Error(`This GPU/browser lacks the WebGPU feature "${f}".`);
     const L = adapter.limits, requiredLimits = {};
     for (const k of ['maxBufferSize', 'maxStorageBufferBindingSize', 'maxStorageBuffersPerShaderStage',
       'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY',
       'maxStorageTexturesPerShaderStage', 'maxComputeWorkgroupStorageSize', 'maxSampledTexturesPerShaderStage'])
       requiredLimits[k] = L[k];
-    const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
-    return new GPU(adapter, device);
+    const device = await adapter.requestDevice({ requiredFeatures, requiredLimits }), g = new GPU(adapter, device);
+    g.compact = (await Promise.all([g.writes('r16float'), g.writes('rg16float')])).every(Boolean); return g;
+  }
+
+  /** Can shaders write this format? Asking for the feature is not enough: Safari may offer it and still reject the shaders. */
+  async writes(format) {
+    const d = this.device; d.pushErrorScope('validation'); let ok = true, made = null;
+    try {
+      const module = d.createShaderModule({ label: 'probe ' + format, code: `@group(0) @binding(0) var o: texture_storage_3d<${format}, write>;\n@compute @workgroup_size(1) fn main() { textureStore(o, vec3i(0), vec4f(0.0)); }` });
+      const bgl = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format, viewDimension: '3d' } }] });
+      made = d.createComputePipelineAsync({ layout: d.createPipelineLayout({ bindGroupLayouts: [bgl] }), compute: { module, entryPoint: 'main' } });
+    } catch { ok = false; }
+    const err = d.popErrorScope(); try { await made; } catch { ok = false; } return !(await err) && ok;
   }
 
   constructor(adapter, device) {
@@ -92,7 +101,7 @@ export class GPU {
     return this.res[name] = u;
   }
   texture(name, format, size, { dim = size.length === 3 ? '3d' : '2d', mips = 1, usage = 0, layers = 1 } = {}) {
-    this.free(name);
+    this.free(name); if (!this.compact && /^rg?16float$/.test(format)) format = 'rgba16float'; // every browser can write this one
     const T = GPUTextureUsage;
     const tex = this.device.createTexture({ label: name, format, size: dim === '3d' ? size : [size[0], size[1], layers],
       dimension: dim === '3d' ? '3d' : '2d', mipLevelCount: mips,
@@ -215,10 +224,10 @@ export class GPU {
 
   async renderPipeline(key, desc) {
     const k = this.kernels[key];
-    k.pipeline = await this.device.createRenderPipelineAsync({ label: key, layout: k.layout,
+    try { k.pipeline = await this.device.createRenderPipelineAsync({ label: key, layout: k.layout,
       vertex: { module: k.module, entryPoint: 'vs' },
       fragment: desc.targets && { module: k.module, entryPoint: 'fs', targets: desc.targets }, multisample: desc.multisample,
-      primitive: desc.primitive || { topology: 'triangle-list' }, depthStencil: desc.depth });
+      primitive: desc.primitive || { topology: 'triangle-list' }, depthStencil: desc.depth }); } catch (e) { this.failed.set(key, e.message); throw e; }
     return k;
   }
 
