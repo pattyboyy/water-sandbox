@@ -5,21 +5,18 @@ window.ready = (async () => {
   const gpu = window.gpu = await GPU.create(); const q = QUALITY[new URLSearchParams(location.search).get('q') ?? 'low'];
   const f = window.fluid = new Fluid(gpu, q); f.cfg.substeps = 2; await f.compile(); return 'ok ' + gpu.errors.join('\n');
 })();
-window.run = async (frames, every, dt = 1 / 60) => { const out = [];
+window.run = async (frames, every, dt = 1 / 60) => { const out = []; await fluid.stats(); // from here on it knows what the solver leaves
   for (let i = 1; i <= frames; i++) { gpu.prof.begin(); fluid.step(dt); if (i % every === 0) { await gpu.device.queue.onSubmittedWorkDone(); out.push(await fluid.stats()); } }
   return out; };
 
-// Pressure solver convergence on the current state: r.z after each PCG iteration.
+// Pressure solver on the current state, started from zero: what is left after 1, 2, 3 ... rounds.
 window.converge = async (iters) => {
-  const R = gpu.res, L0 = fluid.levels[0].U; fluid.setParams(1 / 60, 2);
-  let enc = gpu.device.createCommandEncoder(); fluid.encodeSort(enc); enc.clearBuffer(R.gridA.buf); enc.clearBuffer(R.psi.buf);
-  gpu.compute(enc, 'a', p => { p.ind('fluid.p2g', R.args, 0); fluid.gridSetup(p, R.psi); });
-  gpu.device.queue.submit([enc.finish()]); const out = [];
-  for (let k = 0; k < iters; k++) {
-    enc = gpu.device.createCommandEncoder(); const D = { L: L0, r: R.pr, z: R.pz, p: R.pp, Ap: R.pAp, x: R.psi }, A = R.tileArgs;
-    gpu.compute(enc, 'b', p => { fluid.vcycle(p, R.pr, R.pz); p.ind('mg.dotRZ', A, 0, D); p.run(k ? 'mg.reduce@BETA' : 'mg.reduce', 1); p.ind('mg.dir', A, 0, D);
-      p.ind('mg.spmv', A, 0, D); p.run('mg.reduce@ALPHA', 1); p.ind('mg.axpy', A, 0, D); });
-    gpu.device.queue.submit([enc.finish()]); const st = await fluid.stats(); out.push({ k: k + 1, rz: st.rho, resMean: st.resMean, resMax: st.resMax });
+  const R = gpu.res, out = []; fluid.setParams(1 / 60, 2); await fluid.stats();
+  let enc = gpu.device.createCommandEncoder(); fluid.encodeSort(enc); enc.clearBuffer(R.gridA.buf);
+  gpu.compute(enc, 'a', p => p.ind('fluid.p2g', R.args, 0)); gpu.device.queue.submit([enc.finish()]);
+  for (let k = 1; k <= Math.min(iters, fluid.lent().length); k++) {
+    enc = gpu.device.createCommandEncoder(); enc.clearBuffer(R.psi.buf); gpu.compute(enc, 'b', p => { fluid.gridSetup(p, R.psi); fluid.solve(p, R.psi, k); });
+    gpu.device.queue.submit([enc.finish()]); const st = await fluid.stats(); out.push({ k, rz: st.rho, resMean: st.resMean, resMax: st.resMax });
   }
   return out;
 };

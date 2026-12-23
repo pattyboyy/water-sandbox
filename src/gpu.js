@@ -97,6 +97,8 @@ export class GPU {
       usage: U().STORAGE | U().COPY_SRC | U().COPY_DST | extraUsage });
     return this.res[name] = { kind: 'buffer', id: nextId++, name, buf, type, count, size: Math.max(16, el * count) };
   }
+  /** `count` numbers out of the middle of a buffer, as if they were one of their own. */
+  part(r, name, type, first, count) { return { kind: 'buffer', id: nextId++, name, buf: r.buf, type, count, size: 4 * count, offset: 4 * first }; }
   uniform(name, fields) {
     const u = new Uniform(this, name, fields); this.structs[u.type] = u.wgsl;
     return this.res[name] = u;
@@ -242,7 +244,7 @@ export class GPU {
     if (!bg) {
       if (this.bgCache.size > 6000) this.bgCache.clear();
       bg = this.device.createBindGroup({ label: k.key, layout: k.bgl, entries: rs.map((r, i) => ({ binding: i,
-        resource: r.kind === 'buffer' ? { buffer: r.buf } : r.kind === 'texture' ? r.view : r.smp })) });
+        resource: r.kind === 'buffer' ? r.offset === undefined ? { buffer: r.buf } : { buffer: r.buf, offset: r.offset, size: r.size } : r.kind === 'texture' ? r.view : r.smp })) });
       this.bgCache.set(key, bg);
     }
     return bg;
@@ -270,7 +272,7 @@ export class GPU {
   async read(res, off = 0, size = res.size, Type = Float32Array) {
     const rb = this.device.createBuffer({ size, usage: U().COPY_DST | U().MAP_READ });
     const enc = this.device.createCommandEncoder();
-    enc.copyBufferToBuffer(res.buf, off, rb, 0, size); this.device.queue.submit([enc.finish()]);
+    enc.copyBufferToBuffer(res.buf, (res.offset ?? 0) + off, rb, 0, size); this.device.queue.submit([enc.finish()]);
     await rb.mapAsync(GPUMapMode.READ);
     const out = new Type(rb.getMappedRange().slice(0)); rb.destroy(); return out;
   }

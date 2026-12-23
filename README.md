@@ -37,9 +37,9 @@ Then open http://localhost:8123 in a recent Chrome or Edge. Add `?q=low|medium|h
 
 ## How it works
 
-**Physics** (`shaders/fluid.wgsl`, `mg.wgsl`, `bodies.wgsl`, `whitewater.wgsl`, driven by `src/fluid.js`)
+**Physics** (`shaders/fluid.wgsl`, `cg.wgsl`, `bodies.wgsl`, `whitewater.wgsl`, driven by `src/fluid.js`)
 - APIC/FLIP particles on a staggered grid, with tile-local particle-to-grid transfer in workgroup memory.
-- Incompressibility from conjugate gradient preconditioned by unsmoothed-aggregation algebraic multigrid, with fractional solid faces and a second-order (ghost fluid) free surface.
+- Incompressibility from conjugate gradient preconditioned by unsmoothed-aggregation algebraic multigrid, with fractional solid faces and a second-order (ghost fluid) free surface. The solver keeps its cells tile by tile and by colour (`cells.wgsl`), so each group of threads finds what it needs side by side.
 - Implicit density projection keeps the volume constant without adding energy.
 - Rigid bodies are coupled both ways through pressure, with added-mass stabilisation for light objects.
 - Water that breaks away from the bulk flies ballistically and is drawn as refracting droplets.
@@ -77,7 +77,7 @@ Then open http://localhost:8123 in a recent Chrome or Edge. Add `?q=low|medium|h
 | `node tools/listen.mjs` | Live sound: starts on the first click, follows the water, mute, pause, slow motion |
 | `node tools/sound.mjs out high falls 240` | Record a scene's sound to `out.wav` |
 | `node tools/relief.mjs shots/relief.png vortex:240 high` | Surface height map and roughness in millimetres |
-| `node tools/ab.mjs high dam:70 '{"a":"","b":"app.fluid.cfg.ghost=false"}' 8 1` | Interleaved A/B timing of code options |
+| `node tools/ab.mjs high dam:70 '{"a":"","b":"app.fluid.cfg.sheets=false"}' 8 1` | Interleaved A/B timing of code options |
 | `node tools/start.mjs high` | How long the first start takes when every shader is new (`known` at the end: when none is) |
 | `node tools/bench.mjs high dam 40 40` | GPU time per pass at 1440p |
 

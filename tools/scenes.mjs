@@ -8,7 +8,7 @@ try {
   for (const it of list.split(',')) {
     const [scene, n] = it.split(':');
     await b.navigate(`http://127.0.0.1:${s.address().port}/?test=1&scene=${scene}&q=${q}${process.env.WITHOUT ? `&without=${process.env.WITHOUT}` : ""}`); await new Promise(r => setTimeout(r, 600)); await b.evaluate('app.ready');
-    const r = JSON.parse(await b.evaluate(`(async()=>{const f=app.fluid,g=app.gpu,lim=g.device.limits.maxComputeWorkgroupsPerDimension;let top=0,at='',fly=0,res=0,lo=99,hi=0,st;
+    const r = JSON.parse(await b.evaluate(`(async()=>{const f=app.fluid,g=app.gpu,lim=g.device.limits.maxComputeWorkgroupsPerDimension;let top=0,at='',fly=0,res=0,lo=99,hi=0,st=await f.stats();
       for(let i=1;i<=${n};i++){f.step(1/60);if(i%2===0)await g.device.queue.onSubmittedWorkDone();if(i%15===0){st=await f.stats();fly=Math.max(fly,(await g.read(g.res.OH,0,32,Uint32Array))[5]/f.maxO);res=Math.max(res,st.resMean);lo=Math.min(lo,st.ppc);hi=Math.max(hi,st.ppc);
         const B=new Map();for(const[,[a]]of g.indirect)if(!B.has(a))B.set(a,await g.read(a,0,a.size,Uint32Array));for(const[k,[a,o]]of g.indirect){const m=Math.max(...B.get(a).slice(o/4,o/4+3));if(m>top){top=m;at=k}}}}
       return JSON.stringify({top,at,fly,res,lo,hi,lim,full:st.particles/f.maxP,ke:st.ke,vmax:st.vmax,e:g.errors.slice(0,2).join(' ')})})()`));

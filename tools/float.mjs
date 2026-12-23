@@ -1,4 +1,4 @@
-// Floating equilibrium against Archimedes: node tools/float.mjs '{"ghost":true}' [frames]
+// Floating equilibrium against Archimedes: node tools/float.mjs '{"pcg":6}' [frames]
 import { launch } from './cdp.mjs'; import { serve } from '../server.mjs';
 const [cfg = '{}', frames = '480', q = 'low'] = process.argv.slice(2); const s = await serve(0), b = await launch();
 try { await b.navigate(`http://127.0.0.1:${s.address().port}/test-physics.html?q=${q}`); await new Promise(r => setTimeout(r, 700)); await b.evaluate('window.ready');

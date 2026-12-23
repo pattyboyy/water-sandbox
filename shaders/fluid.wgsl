@@ -1,5 +1,6 @@
 //#include grid.wgsl
 //#include sdf.wgsl
+//#include cells.wgsl
 
 // ============================== particle sort (counting sort by cell) =====================
 //#kernel count
@@ -246,14 +247,12 @@ var<workgroup> far: array<atomic<i32>, 6>; var<workgroup> sumR: array<atomic<i32
 
 // ============================== grid setup ================================================
 //#kernel wipe
-//#use z:rw:f32 p:rw:f32 idiag:rw tiles:rw bandTiles:rw tileArgs:rw
-// The solver starts from zero. Not part of classify: phones allow a shader no more than 8 buffers (tools/lint.mjs counts them).
-@compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
-  let c = vec3i(g); if (inb(c)) { let i = idx(c); z[i] = 0.0; p[i] = 0.0; idiag[i] = 0.0; }
-  // One group starts per place in the lists, not per tile (fluid.js, `full`): a place that stays empty names a tile far outside, where every shader stops.
-  let t = w.x + u32(TN.x) * (w.y + u32(TN.y) * w.z); let all = u32(TN.x * TN.y * TN.z); if (l != 0u) { return; }
-  if (t == 0u) { for (var k = 0u; k < 8u; k++) { tileArgs[k * 4u] = 0u; tileArgs[k * 4u + 1u] = 1u; tileArgs[k * 4u + 2u] = 1u; } }
-  bandTiles[t] = 1u << 20u; tiles[t] = 1u << 20u; if (all + t < arrayLength(&tiles)) { tiles[all + t] = 1u << 20u; }
+//#use tiles:rw bandTiles:rw tileArgs:rw
+// Empties the lists of tiles: of the grid and of the next smaller one (cg.coarsen). The lists of the other grids always name all tiles.
+// One group starts per place in a list, not per tile (fluid.js, `full`): a place that stays empty names a tile far outside, where every shader stops.
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
+  let t = g.x; let all = u32(TN.x * TN.y * TN.z); let m = (TN + 1) / 2; if (t < 8u) { tileArgs[t * 4u] = 0u; tileArgs[t * 4u + 1u] = 1u; tileArgs[t * 4u + 2u] = 1u; }
+  if (t < all) { bandTiles[t] = 1u << 20u; } if (t < all + u32(m.x * m.y * m.z)) { tiles[t] = 1u << 20u; }
 }
 //#kernel classify
 //#if GHOST
@@ -343,8 +342,10 @@ fn bodyFrac(fr0: vec3f, c: vec3i) -> vec3f {
       if (t != 0u) { atomicStore(&wet, 1u); }
     }
     flags[i] = (pack4x8unorm(vec4f(fr, 0.0)) & 0xffffffu) | ((t | near) << 24u);
+    //#if !GHOST
+    x[i] = 0.0;
+    //#else
     if (t == 0u) { x[i] = 0.0; }
-    //#if GHOST
     if (cnt > 0 && beyond(c)) {
       var d = 0.5 * min(f32(cnt) * 0.125, 1.0);
       for (var k = 1; k <= 20 && c.y + k < NY; k++) { let f = min(f32(gridA[(i + u32(k * NX)) * 8u + 7u]) * 0.125, 1.0); if (f <= 0.05) { break; } d += f; }
@@ -355,7 +356,7 @@ fn bodyFrac(fr0: vec3f, c: vec3i) -> vec3f {
   workgroupBarrier();
   if (l == 0u) {
     let t = wid.x + u32(TN.x) * (wid.y + u32(TN.y) * wid.z); let h = atomicLoad(&wet);
-    tileFlag[t] = h | atomicLoad(&hot); if (h != 0u) { tiles[atomicAdd(&tileArgs[0], 1u)] = t; }
+    tileFlag[t] = (h << 1u) | atomicLoad(&hot); if (h != 0u) { tiles[atomicAdd(&tileArgs[0], 1u)] = t; }
   }
 }
 //#kernel band
@@ -403,7 +404,7 @@ fn bodyFrac(fr0: vec3f, c: vec3i) -> vec3f {
   gridU[i] = vec4f(u, bitcast<f32>(ok));
 }
 //#kernel ghost
-//#use P:u lag:u bandTiles:r flags:r bodies:u gridU0:r gfm:rw srcA:r:u32 phiTex:t solidTex:t smp:s
+//#use P:u lag:u bandTiles:r flags:r bodies:u gridA:r gridU0:r gfm:rw srcA:r:u32 phiTex:t solidTex:t smp:s
 // Where to read the surface for a cell: its centre, pushed out of rocks and bodies that cover it.
 fn probeAt(c: vec3i, near: bool) -> vec3f {
   var q = vec3f(c) + 0.5;
@@ -431,71 +432,52 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
     q -= gridU0[select(j, i, fi)].xyz * lag.k; var s0 = textureSampleLevel(phiTex, smp, q / Nf, 0.0).x; if (s0 >= 0.0) { th[a] = 0.0; continue; }
     for (var k = 1; k <= 4; k++) { let s1 = textureSampleLevel(phiTex, smp, (q + e * f32(k)) / Nf, 0.0).x; if (s1 >= 0.0) { th[a] = (f32(k - 1) + s0 / (s0 - s1)) * 0.25; break; } s0 = s1; }
   }
-  gfm[i] = pack4x8unorm(vec4f(max(th, vec3f(0.12)), f32(srcA[i] > 0u))); // the last one: an inlet fills this cell, see setup
+  var more = 0; if (srcA[i] > 0u) { more = clamp(gridA[i * 8u + 7u] - 8, 0, 8); } // an inlet fills this cell: how many parcels it has too many, see setup
+  gfm[i] = pack4x8unorm(vec4f(max(th, vec3f(0.12)), f32(more) / 255.0));
 }
 //#kernel setup
-//#if GHOST
-//#use P:u tiles:r flags:r gridU:r gridS:r idiag:rw r:rw:f32 gridA:r gfm:r
-//#else
-//#use P:u tiles:r flags:r gridU:r gridS:r idiag:rw r:rw:f32 gridA:r srcA:r:u32
-//#endif
-// Pressure system: inverse diagonal and right-hand side (negative divergence).
+//#use P:u tiles:r flags:r gridU:r gridS:r gfm:r x:r:f32 cell:rw:vec2u r:rw:f32
+// The pressure system the way the solver wants it (cells.wgsl): the openings of every cell towards water, and what the last step's pressure still leaves of the divergence.
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
-  let c = tileBase(tiles[wid.x]) + vec3i(lid); if (!inb(c)) { return; }
-  let i = idx(c); let fl = flags[i];
-  if (!isFluid(fl)) { idiag[i] = 0.0; r[i] = 0.0; return; }
-  let am = frac3(fl); var div = -dot(am, gridU[i].xyz); var diag = am.x + am.y + am.z;
-  //#if GHOST
-  let ti = unpack4x8unorm(gfm[i]).xyz; let sm = vec3u(1u, u32(NX), u32(NX * NY));
-  for (var a = 0; a < 3; a++) { if (c[a] > 0 && am[a] > 0.0 && !isFluid(flags[i - sm[a]])) { diag += am[a] * (1.0 / ti[a] - 1.0); } }
-  //#endif
-  let near = ((fl >> 24u) & NEARBODY) != 0u; if (near) { div -= dot(1.0 - am, gridS[i].xyz); }
-  let st = vec3u(1u, u32(NX), u32(NX * NY));
+  let t = tiles[wid.x]; let c = tileBase(t) + vec3i(lid); if (!inb(c)) { return; }
+  let i = idx(c); let k = tidx(t, lid); let fl = flags[i];
+  if (!isFluid(fl)) { cell[k] = vec2u(0u); r[k] = 0.0; return; }
+  let am = frac3(fl); let ti = unpack4x8unorm(gfm[i]); let st = vec3u(1u, u32(NX), u32(NX * NY)); let near = ((fl >> 24u) & NEARBODY) != 0u;
+  var div = -dot(am, gridU[i].xyz); var lo = vec3f(0.0); var hi = vec3f(0.0); var air = 0.0; var ax = 0.0; if (near) { div -= dot(1.0 - am, gridS[i].xyz); }
   for (var a = 0; a < 3; a++) {
+    if (c[a] > 0 && am[a] > 0.0) { let j = i - st[a]; ax += am[a] * x[j]; if (isFluid(flags[j])) { lo[a] = am[a]; } else { air += am[a] / ti[a]; } } // x is not zero in the open ring above the glass (classify)
     if (c[a] + 1 >= N[a]) { continue; }
-    let j = i + st[a]; let ap = frac3(flags[j])[a]; div += ap * gridU[j][a]; diag += ap;
-    //#if GHOST
-    if (ap > 0.0 && !isFluid(flags[j])) { diag += ap * (1.0 / unpack4x8unorm(gfm[j])[a] - 1.0); }
-    //#endif
-    if (near) { div += (1.0 - ap) * gridS[j][a]; }
+    let j = i + st[a]; let f = flags[j]; let ap = frac3(f)[a]; div += ap * gridU[j][a]; if (near) { div += (1.0 - ap) * gridS[j][a]; }
+    if (ap > 0.0) { ax += ap * x[j]; if (isFluid(f)) { hi[a] = ap; } else { air += ap / unpack4x8unorm(gfm[j])[a]; } }
   }
-  //#if GHOST
-  let inlet = unpack4x8unorm(gfm[i]).w > 0.5;
-  //#else
-  let inlet = srcA[i] > 0u;
-  //#endif
-  if (inlet) { // an inlet below the surface adds volume: the water around it has to make room, or it would only pack tighter
-    div -= clamp((f32(gridA[i * 8u + 7u]) - 8.0) * 0.125, 0.0, 1.0) * P.h / P.frameDt;
-  }
+  div -= round(ti.w * 255.0) * 0.125 * P.h / P.frameDt; // an inlet below the surface adds volume: the water around it has to make room, or it would only pack tighter
   if (P.blast.w > 0.0) { // underwater burst: a volume source opens a gas cavity (a velocity kick would be projected away)
     let d = distance(vec3f(c) + 0.5, P.blast.xyz) / P.blast.w; div -= P.blastV * P.h * smoothstep(1.0, 0.55, d);
   }
-  r[i] = -div; idiag[i] = select(0.0, 1.0 / max(diag, 1e-6), diag > 1e-4);
+  let w = put0(lo, hi, air); cell[k] = w; r[k] = ax - (lo.x + lo.y + lo.z + hi.x + hi.y + hi.z + air0(w)) * x[i] - div;
 }
 //#kernel setupRho
-//#use P:u tiles:r flags:r gridA:r restRho:r idiag:rw r:rw:f32
+//#use P:u tiles:r flags:r gridA:r restRho:r cell:rw:vec2u r:rw:f32
 // Implicit density projection: ask for the displacement that restores rest density.
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
-  let c = tileBase(tiles[wid.x]) + vec3i(lid); if (!inb(c)) { return; }
-  let i = idx(c); let fl = flags[i];
-  if (!isFluid(fl)) { idiag[i] = 0.0; r[i] = 0.0; return; }
-  let am = frac3(fl); var diag = am.x + am.y + am.z; var surf = false;
-  let st = vec3u(1u, u32(NX), u32(NX * NY));
+  let t = tiles[wid.x]; let c = tileBase(t) + vec3i(lid); if (!inb(c)) { return; }
+  let i = idx(c); let k = tidx(t, lid); let fl = flags[i];
+  if (!isFluid(fl)) { cell[k] = vec2u(0u); r[k] = 0.0; return; }
+  let am = frac3(fl); let st = vec3u(1u, u32(NX), u32(NX * NY)); var lo = vec3f(0.0); var hi = vec3f(0.0); var air = 0.0;
   for (var a = 0; a < 3; a++) {
-    if (c[a] > 0 && am[a] > 0.0 && !isFluid(flags[i - st[a]])) { surf = true; }
-    if (c[a] + 1 >= N[a]) { continue; }
-    let j = i + st[a]; let ap = frac3(flags[j])[a]; diag += ap; if (ap > 0.0 && !isFluid(flags[j])) { surf = true; }
+    if (c[a] > 0) { if (isFluid(flags[i - st[a]])) { lo[a] = am[a]; } else { air += am[a]; } }
+    if (c[a] + 1 < N[a]) { let f = flags[i + st[a]]; let ap = frac3(f)[a]; if (isFluid(f)) { hi[a] = ap; } else { air += ap; } }
   }
   let rho = f32(gridA[i * 8u + 6u]) / 65536.0 / max(restRho[i], 1.0);
   var e = clamp(rho - 1.0, -0.5, 0.75);
-  if (surf || ((fl >> 24u) & NEARBODY) != 0u) { e = max(e, 0.0); }
-  r[i] = e * P.densK; idiag[i] = select(0.0, 1.0 / max(diag, 1e-6), diag > 1e-4);
+  if (air > 0.0 || ((fl >> 24u) & NEARBODY) != 0u) { e = max(e, 0.0); }
+  r[k] = e * P.densK; cell[k] = put0(lo, hi, air);
 }
 //#kernel project
-//#if GHOST
-//#use P:u bandTiles:r flags:r x:r:f32 gridS:r gridU:rw gfm:r
-//#else
+//#if DENS
 //#use P:u bandTiles:r flags:r x:r:f32 gridS:r gridU:rw
+//#else
+//#use P:u bandTiles:r flags:r x:r:f32 gridS:r gridU:rw gfm:r
 //#endif
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
   let c = tileBase(bandTiles[wid.x]) + vec3i(lid); if (!inb(c)) { return; }
@@ -511,13 +493,11 @@ fn probeAt(c: vec3i, near: bool) -> vec3f {
     }
     let j = i - st[a];
     let fi = isFluid(fl); let fj = isFluid(flags[j]);
-    //#if GHOST
+    //#if DENS
+    if (am[a] > 0.0 && (fi || fj)) { u[a] -= x[i] - x[j]; ok |= 1u << u32(a); }
+    //#else
     if (am[a] > 0.0 && (fi || fj)) { u[a] -= (x[i] - x[j]) / select(unpack4x8unorm(gfm[i])[a], 1.0, fi && fj); ok |= 65u << u32(a); }
     else if ((had & (1u << u32(a))) != 0u) { ok |= 8u << u32(a); } // spray in free flight
-    //#else
-    if (am[a] > 0.0 && (fi || fj)) { u[a] -= x[i] - x[j]; ok |= 1u << u32(a); }
-    //#endif
-    //#if !DENS
     if (near && am[a] < 1.0) { u[a] = mix(gridS[i][a], u[a], am[a]); if (am[a] == 0.0) { ok |= 65u << u32(a); } }
     //#endif
   }
@@ -645,7 +625,7 @@ fn one(i: u32) -> u32 {
   let was = speed(vel[i]).xyz; var v = pic + P.flip * (was - old);
   // Water that left the bulk (no pressure on the faces around it) is ballistic: averaging it on the grid would make
   // droplets drag each other along and slowly pump energy into them.
-  var free = 0.0; if (P.ghost > 0u) { free = 1.0 - smoothstep(0.0, 0.35, (sx.wet + sy.wet + sz.wet) / 3.0); }
+  var free = 1.0 - smoothstep(0.0, 0.35, (sx.wet + sy.wet + sz.wet) / 3.0);
   if (P.tool.w > 0.0) { let pa = p - P.tool.xyz; let t = clamp(dot(pa, P.toolDir.xyz), -P.toolDir.w, P.toolDir.w); if (length(pa - P.toolDir.xyz * t) < P.tool.w) { free = 0.0; } }
   var fly = was + P.gravity.xyz * P.dt;
   if (free > 0.0 && P.cohere.x > 0.0) {
@@ -748,7 +728,7 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
 //#kernel statsGrid
 //#use tiles:r flags:r r:r:f32 gridA:r restRho:r stat:a
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u) {
-  let c = tileBase(tiles[wid.x]) + vec3i(lid); if (!inb(c)) { return; }
-  let i = idx(c); if (!isFluid(flags[i])) { return; }
-  atomicAdd(&stat[3], 1u); atomicAdd(&stat[4], u32(abs(r[i]) * 1e4)); atomicMax(&stat[5], u32(abs(r[i]) * 1e5));
+  let t = tiles[wid.x]; let c = tileBase(t) + vec3i(lid); if (!inb(c)) { return; }
+  let i = idx(c); if (!isFluid(flags[i])) { return; } let e = abs(r[tidx(t, lid)]);
+  atomicAdd(&stat[3], 1u); atomicAdd(&stat[4], u32(e * 1e4)); atomicMax(&stat[5], u32(e * 1e5));
 }
