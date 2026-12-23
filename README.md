@@ -14,7 +14,7 @@ A real-time 3D water physics sandbox with its own WebGPU engine. No dependencies
 
 - A recent Chrome or Edge on a computer. The page says so if the browser or graphics card lacks something it needs.
 - Phones are experimental: the page starts a much smaller simulation there. Held sideways, it shows only the water and one small button that brings the controls back. Safari on iPhones keeps its address bar; for the whole screen, choose Share, then Add to Home Screen, and start it from there. On an iPhone it needs iOS 26 or newer. It has not been tried on a real phone yet; if something fails, the page shows the message.
-- On a computer, a fast graphics card. It is developed on an RTX 4090 at the setting High. The page picks a smaller simulation by itself on cards that are surely slower, and offers one if the picture stutters. The setting is under Quality in the panel; `?q=mini`, `low`, `medium`, `high` or `ultra` in the address sets it directly.
+- On a computer, a fast graphics card. It is developed on an RTX 4090 at the setting High. The page picks a smaller simulation by itself on cards that are surely slower, and offers one if the picture stutters. The setting is under Performance in the panel (Simulation); `?q=mini`, `low`, `medium`, `high` or `ultra` in the address sets it directly.
 - Some patience at the first start: the browser compiles all shaders, which takes about 20 seconds even on a fast computer. Later starts take a few seconds.
 
 ## Run it on your computer
@@ -38,7 +38,7 @@ Then open http://localhost:8123 in a recent Chrome or Edge. Add `?q=low|medium|h
 ## How it works
 
 **Physics** (`shaders/fluid.wgsl`, `cg.wgsl`, `bodies.wgsl`, `whitewater.wgsl`, driven by `src/fluid.js`)
-- APIC/FLIP particles on a staggered grid, with tile-local particle-to-grid transfer in workgroup memory.
+- APIC/FLIP particles on a staggered grid. A parcel takes 32 bytes: place 8, speed 8, how the speed changes around it 16 (`parcel.wgsl`). They are sorted along a space-filling curve about every 32 steps; in between, every group of 512 finds the box it fills, adds up its share in workgroup memory and only then writes to the shared grid.
 - Incompressibility from conjugate gradient preconditioned by unsmoothed-aggregation algebraic multigrid, with fractional solid faces and a second-order (ghost fluid) free surface. The solver keeps its cells tile by tile and by colour (`cells.wgsl`), so each group of threads finds what it needs side by side.
 - Implicit density projection keeps the volume constant without adding energy.
 - Rigid bodies are coupled both ways through pressure, with added-mass stabilisation for light objects.

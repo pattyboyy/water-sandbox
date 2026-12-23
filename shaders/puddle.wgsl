@@ -39,14 +39,14 @@ fn sol(p: vec3f) -> f32 { return textureSampleLevel(solidTex, smp, p / Nf, 0.0).
   atomicStore(&pud[part9(2u, i)], me);
 }
 //#kernel gain
-//#use P:u dampTex:t phiTex:t mistTex:t smp:s gridU:r pud:a
+//#use P:u dampTex:t phiTex:t mistTex:t velT:t smp:s pud:a
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
   let c = cellOf(g); if (!inq(c)) { return; } let i = at(c); let K = atomicLoad(&pud[part9(2u, i)]); if (K == 0u) { return; } let j = K & 0x7ffffu;
   let p = spot(c, f32(atomicLoad(&pud[part9(0u, i)])) * UM); let film = textureSampleLevel(dampTex, smp, (p + vec3f(0.0, 0.3, 0.0)) / Nf, 0.0).x; let q = (p + vec3f(0.0, 0.6, 0.0)) / Nf;
   // Simulated water that stands here belongs to the puddle: how deep it is, no more than fits below the rim, in 0.2 mm.
   let room = f32(atomicLoad(&pud[part9(1u, i)]) - atomicLoad(&pud[part9(0u, i)])) * UM; var sum = 0.0; let n = clamp(ceil(room / (0.25 * P.h)), 1.0, 12.0); let dy = room / n;
   for (var a = 0.5; a < n; a += 1.0) { sum += dy * clamp(0.5 - textureSampleLevel(phiTex, smp, (p + vec3f(0.0, a * dy / P.h, 0.0)) / Nf, 0.0).x * P.h / dy, 0.0, 1.0); }
-  let u = gridU[idx(clamp(vec3i(p + vec3f(0.0, 0.6, 0.0)), vec3i(0), N.xyz - 1))].xyz; let flow = select(0.0, clamp(length(u) * 1.5 - 0.15, 0.0, 1.0), sum > 0.0);
+  let u = textureLoad(velT, clamp(vec3i(p + vec3f(0.0, 0.6, 0.0)), vec3i(0), N.xyz - 1), 0).xyz; let flow = select(0.0, clamp(length(u) * 1.5 - 0.15, 0.0, 1.0), sum > 0.0);
   atomicAdd(&pud[part9(4u, j)], u32(film * 63.0)); atomicAdd(&pud[part9(5u, j)], 1u); atomicAdd(&pud[part9(6u, j)], u32(sum * 5000.0)); atomicAdd(&pud[part9(9u, j)], u32(room * 5000.0));
   atomicAdd(&pud[part9(7u, j)], u32(63.0 * max(flow, min(textureSampleLevel(mistTex, smp, q, 0.0).x * 0.0122 * 60.0, 1.0))));
 }

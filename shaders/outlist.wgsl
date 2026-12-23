@@ -12,7 +12,7 @@ fn brick(q: vec3f) -> i32 { let b = vec3i(floor(q / 8.0)) + QOb; if (any(b < vec
 // Water still in the tank but next to its open top or rim: it shapes the first cells outside. The solver hands water over
 // a little below the top, so the outer surface takes over four cells further down, where both are complete.
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) w: vec3u) {
-  let i = g.x; if ((idle[w.x] & 2u) != 0u || i >= CT[0]) { return; } let p = pos[i].xyz; if (p.x < 0.0) { return; }
+  let i = g.x; if ((idle[w.x] & 2u) != 0u || i >= CT[0] || gone(pos[i])) { return; } let p = place(pos[i]);
   let d = min(min(p.x, Nf.x - p.x), min(p.z, Nf.z - p.z)); if (p.y < Nf.y - 6.5 && (p.y < P.rim - 1.0 || d > 2.5)) { return; }
   let j = atomicAdd(&QA[0], 1u); if (j < u32(MAXE)) { edgeP[j] = vec4f(p * 2.0, 0.0); }
 }

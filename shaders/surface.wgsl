@@ -9,7 +9,7 @@ fn bidx(c: vec3i) -> u32 { return u32(c.x + BN.x * (c.y + BN.y * c.z)); }
 //#kernel bin
 //#use CT:r pos:r binA:a
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= CT[0]) { return; } let q = pos[i].xyz * 2.0; if (q.x < 0.0) { return; }
+  let i = g.x; if (i >= CT[0] || gone(pos[i])) { return; } let q = place(pos[i]) * 2.0;
   let c = min(vec3i(q), FN - 1); let o = vec3u(clamp((q - vec3f(c)) * 64.0, vec3f(0.0), vec3f(63.0))); let j = fidx(c) * 2u;
   atomicAdd(&binA[j], 0x1000000u | (o.y << 12u) | o.x); atomicAdd(&binA[j + 1u], o.z);
 }
@@ -176,7 +176,7 @@ fn one(c: vec3i) {
 //#use CT:r P:u bodies:u solidTex:t pos:r blkKind:r src:t phiT:t smp:s dropIdx:rw DA:a mistA:a
 // Lists particles too isolated to form a surface; the renderer splits each into a few refracting droplets.
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= CT[0]) { return; } let p = pos[i].xyz; if (p.x < 0.0) { return; } if (blkKind[bidx(min(vec3i(p * 2.0), FN - 1) / 8)] == 3u) { return; } // deep water, most of the parcels
+  let i = g.x; if (i >= CT[0] || gone(pos[i])) { return; } let p = place(pos[i]); if (blkKind[bidx(min(vec3i(p * 2.0), FN - 1) / 8)] == 3u) { return; } // deep water, most of the parcels
   let e = textureSampleLevel(phiT, smp, p / Nf, 0.0).x; if (e <= 0.15) { return; } /* well inside: nothing below could change that */ let w = textureSampleLevel(src, smp, p / Nf, 0.0).w; let hug = smoothstep(0.4, 0.9, w);
   let a = smoothstep(mix(0.15, 0.5, hug), mix(0.7, 1.2, hug), e) * max(1.0 - smoothstep(1.0, 1.8, w), smoothstep(0.9, 1.4, e)); if (a < 0.02) { return; } // outside the drawn surface; what only just sticks out of a thick stream belongs to it
   if (P.hasSolid > 0u && textureSampleLevel(solidTex, smp, p / Nf, 0.0).x < 1.1) { return; } for (var k = 0u; k < P.nBodies; k++) { let m = p * P.h; if (distance(m, bodies[k].pos.xyz) < bodies[k].he.w + P.h && bodySdf(bodies[k], m) < 1.1 * P.h) { return; } } // part of the film on a surface

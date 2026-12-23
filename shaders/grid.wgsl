@@ -9,6 +9,15 @@ const FIX = 131072.0;
 const PI = 3.14159265;
 
 fn idx(c: vec3i) -> u32 { return u32(c.x + NX * (c.y + NY * c.z)); }
+// The place of a cell in the order the parcels are sorted in: cubes of 16 cells one after the other, inside along a Hilbert curve (after Skilling 2004).
+// So parcels that follow each other in memory are neighbours in the water, wherever a group of them begins: 512 fill about 4 x 4 x 4 cells.
+fn sidx(c: vec3i) -> u32 {
+  let b = c / 16; var x = vec3u(c & vec3i(15));
+  for (var q = 8u; q > 1u; q >>= 1u) { let p = q - 1u; for (var i = 0u; i < 3u; i++) { if ((x[i] & q) != 0u) { x.x ^= p; } else { let t = (x.x ^ x[i]) & p; x.x ^= t; x[i] ^= t; } } }
+  x.y ^= x.x; x.z ^= x.y; var t = 0u; for (var q = 8u; q > 1u; q >>= 1u) { if ((x.z & q) != 0u) { t ^= q - 1u; } } x ^= vec3u(t);
+  var r = 0u; for (var k = 0u; k < 4u; k++) { let e = (x >> vec3u(3u - k)) & vec3u(1u); r = (r << 3u) | (e.x << 2u) | (e.y << 1u) | e.z; }
+  return u32(b.x + NX / 16 * (b.y + NY / 16 * b.z)) * 4096u + r;
+}
 fn inb(c: vec3i) -> bool { return all(c >= vec3i(0)) && all(c < N); }
 fn tileBase(t: u32) -> vec3i {
   let i = i32(t); return vec3i(i % TN.x, (i / TN.x) % TN.y, i / (TN.x * TN.y)) * TILE;
@@ -19,15 +28,7 @@ const SHOWN = 16u; const FINE = 3u;
 //#else
 const SHOWN = 8u; const FINE = 1u;
 //#endif
-// Parcel speed with a ninth of the gradient in w. Phones keep it in 8 bytes instead of 16, as exact as the gradients next to it: their memory is slow.
-//#if HALF
-fn speed(q: vec2u) -> vec4f { return vec4f(unpack2x16float(q.x), unpack2x16float(q.y)); }
-// Many graphics chips cut off the digits that do not fit. Every speed would shrink a little in every step, 2 % of the energy each second: so round first.
-fn kept(v: vec4f) -> vec2u { let r = bitcast<vec4f>((bitcast<vec4u>(v) + 0x1000u) & vec4u(0xffffe000u)); return vec2u(pack2x16float(r.xy), pack2x16float(r.zw)); }
-//#else
-fn speed(v: vec4f) -> vec4f { return v; }
-fn kept(v: vec4f) -> vec4f { return v; }
-//#endif
+//#include parcel.wgsl
 fn frac3(f: u32) -> vec3f { return unpack4x8unorm(f).xyz; }
 fn isFluid(f: u32) -> bool { return ((f >> 24u) & FLUID) != 0u; }
 

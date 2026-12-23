@@ -1,6 +1,6 @@
 import { GPU } from './gpu.js'; import { Fluid, QUALITY } from './fluid.js'; import { Renderer, narrow } from './renderer.js'; import { SCENES } from './scenes.js'; import { buildUI, bindInput } from './ui.js'; import { Sound } from './sound.js'; import { pick, watcher } from './quality.js'; import { measure } from './speed.js';
 const Q = new URLSearchParams(location.search), app = window.app = { paused: false, timeScale: 1, quality: 'high', clock: { frames: 0, script: 0, longest: 0 } };
-const VERSION = '202612221839'; // set on every upload, the same as in version.txt
+const VERSION = '202612222047'; // set on every upload, the same as in version.txt
 const canvas = document.getElementById('view'), msg = document.getElementById('msg'), fail = t => { document.body.append(msg); msg.textContent = t; };
 /** A driver hiccup can take the graphics device away. Everything on it is gone then, so start over: at most twice a minute, and never in tests. */
 const retry = () => {

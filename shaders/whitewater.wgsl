@@ -8,7 +8,7 @@ const FN = vec3i(NX * 2, NY * 2, NZ * 2);
 fn ph(q: vec3f) -> f32 { return textureSampleLevel(phiTex, smp, vec3f(q.x, select(q.y, min(q.y, Nf.y - 4.0), P.open > 0u), q.z) / Nf, 0.0).x; }
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) w: vec3u) {
   let i = g.x; if ((idle[w.x] & 1u) != 0u || i >= CT[0]) { return; }
-  let v = speed(vel[i]); let sp2 = dot(v.xyz, v.xyz); let ek = smoothstep(P.foamE.x, P.foamE.y, 0.5 * sp2); if (ek <= 0.0) { return; } let p = pos[i].xyz; if (p.x < 0.0) { return; }
+  let v = speed(vel[i]); let sp2 = dot(v.xyz, v.xyz); let ek = smoothstep(P.foamE.x, P.foamE.y, 0.5 * sp2); if (ek <= 0.0 || gone(pos[i])) { return; } let p = place(pos[i]);
   let f = ph(p); if (f < -3.0) { return; }
   let q = aff[i]; let a = unpack2x16float(q.x); let b = unpack2x16float(q.y); let c = unpack2x16float(q.z); let d = unpack2x16float(q.w);
   let shear = sqrt(dot(a, a) + dot(b, b) + dot(c, c) + dot(d, d) + v.w * v.w) / P.h; // velocity gradient, 1/s
@@ -29,7 +29,6 @@ fn ph(q: vec3f) -> f32 { return textureSampleLevel(phiTex, smp, vec3f(q.x, selec
   }
 }
 //#kernel move
-//#if TEX
 //#use P:u wpos:rw wvel:rw velT:t phiTex:t solidTex:t smp:s WH:a sprayIdx:rw foamIdx:rw gDrop:rw GN:a
 // One component from a picture of the grid, blended by the texture unit. There is nothing beyond the last face, except above the glass.
 fn look(t: texture_3d<f32>, p: vec3f, a: u32) -> f32 {
@@ -37,18 +36,6 @@ fn look(t: texture_3d<f32>, p: vec3f, a: u32) -> f32 {
   return s[a] * select(1.0, 1.0 - clamp(p[a] - f32(N[a] - 1), 0.0, 1.0), a == 1u || p.y - 0.5 < P.rim);
 }
 fn velAt(p: vec3f) -> vec3f { return vec3f(look(velT, p, 0u), look(velT, p, 1u), look(velT, p, 2u)); }
-//#else
-//#use P:u wpos:rw wvel:rw gridU:r phiTex:t solidTex:t smp:s WH:a sprayIdx:rw foamIdx:rw gDrop:rw GN:a
-fn velAt(p: vec3f) -> vec3f {
-  var r: vec3f;
-  for (var a = 0u; a < 3u; a++) {
-    var g = p - 0.5; g[a] = p[a]; let b = floor(g); let f = g - b; let bi = vec3i(b); var s = 0.0;
-    for (var k = 0u; k < 8u; k++) { let o = vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); let n = bi + vec3i(o); if (n[a] >= N[a] && (a == 1u || f32(n.y) < P.rim)) { continue; }
-      let w = mix(1.0 - f, f, vec3f(o)); s += w.x * w.y * w.z * gridU[idx(clamp(n, vec3i(0), N - 1))][a]; }
-    r[a] = s;
-  } return r;
-}
-//#endif
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x; if (i >= u32(MAXW)) { return; } var q = wpos[i]; if (q.w <= 0.0) { return; }
   var p = q.xyz; var v = wvel[i]; let dt = P.frameDt; let away = any(p.xz < vec2f(0.0)) || any(p.xz > Nf.xz) || p.y > Nf.y; let ps = vec3f(p.x, select(p.y, min(p.y, Nf.y - 4.0), P.open > 0u), p.z); /* water is handed over near the open top, so the last cells look like those below */ var f = textureSampleLevel(phiTex, smp, ps / Nf, 0.0).x; if (away) { f = 1.0; }
@@ -78,9 +65,6 @@ fn velAt(p: vec3f) -> vec3f {
   else if (away && ((!side && p.y < P.rim) || p.y < P.gy / P.h)) { q.w = 0.0; } // against the outside of the glass, or on the ground
   wpos[i] = vec4f(p, q.w); wvel[i] = v;
 }
-//#kernel begin
-//#use WH:rw
-@compute @workgroup_size(1) fn main() { WH[4] = 0u; WH[5] = 1u; WH[6] = 0u; WH[7] = 0u; WH[8] = 6u; WH[9] = 0u; WH[10] = 0u; WH[11] = 0u; }
 //#kernel splat
 //#use P:u wpos:r wvel:r foamA:a foamHot:a phiTex:t mistTex:t smp:s
 fn ph(q: vec3f) -> f32 { return textureSampleLevel(phiTex, smp, vec3f(q.x, select(q.y, min(q.y, Nf.y - 4.0), P.open > 0u), q.z) / Nf, 0.0).x; }

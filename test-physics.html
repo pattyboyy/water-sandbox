@@ -13,7 +13,7 @@ window.run = async (frames, every, dt = 1 / 60) => { const out = []; await fluid
 window.converge = async (iters) => {
   const R = gpu.res, out = []; fluid.setParams(1 / 60, 2); await fluid.stats();
   let enc = gpu.device.createCommandEncoder(); fluid.encodeSort(enc); enc.clearBuffer(R.gridA.buf);
-  gpu.compute(enc, 'a', p => p.ind('fluid.p2g', R.args, 0)); gpu.device.queue.submit([enc.finish()]);
+  gpu.compute(enc, 'a', p => p.run('fluid.p2g', Math.ceil(fluid.sizes() / 512))); gpu.device.queue.submit([enc.finish()]);
   for (let k = 1; k <= Math.min(iters, fluid.lent().length); k++) {
     enc = gpu.device.createCommandEncoder(); enc.clearBuffer(R.psi.buf); gpu.compute(enc, 'b', p => { fluid.gridSetup(p, R.psi); fluid.solve(p, R.psi, k); });
     gpu.device.queue.submit([enc.finish()]); const st = await fluid.stats(); out.push({ k, rz: st.rho, resMean: st.resMean, resMax: st.resMax });
