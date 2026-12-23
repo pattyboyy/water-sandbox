@@ -44,18 +44,19 @@ fn phiN(q: vec3f) -> vec3f {
 }
 // Water outside the tank: bricks of 8x8x8 fine cells, made by outer.wgsl. g counts fine cells from the corner of the brick grid.
 const QO = vec3f(f32(QF), f32(QG), f32(QF)) * 8.0;
-fn outBrick(b: vec3i) -> u32 { if (any(b < vec3i(0)) || any(b >= vec3i(QX, QY, QZ))) { return 0x10000u; } return outIdx[u32(b.x + QX * (b.y + QY * b.z))]; } // pool slot + 1, and the distance to water in the upper half
-fn outPhi(q: vec3f) -> f32 {
-  let g = q + QO; let b = floor(g / 8.0); let s = outBrick(vec3i(b)) & 0xffffu; if (s == 0u) { return 2.5; } let k = s - 1u;
-  return textureSampleLevel(phiO, smp, (vec3f(vec3u(k & 15u, (k >> 4u) & 15u, k >> 8u)) * 10.0 + 1.0 + g - b * 8.0) / vec3f(160.0, 160.0, f32(MAXQ / 256 * 10)), 0.0).x;
-}
+/// Entry of block b: its place in the pool + 1, and in the upper half the distance to the next block with a surface in it (0: here).
+fn entryO(b: vec3i) -> u32 { let k = clamp(b, vec3i(0), vec3i(QX, QY, QZ) - 1); return select(0x10000u, outIdx[u32(k.x + QX * (k.y + QY * k.z))], all(k == b)); }
+fn phiIn(f: vec3f, e: u32) -> f32 { // f: place inside the block, 0 to 8
+  let k = max(e & 0xffffu, 1u) - 1u; let v = textureSampleLevel(phiO, smp, (vec3f(vec3u(k & 15u, (k >> 4u) & 15u, k >> 8u)) * 10.0 + 1.0 + f) / vec3f(160.0, 160.0, f32(MAXQ / 256 * 10)), 0.0).x; return select(v, 2.5, (e & 0xffffu) == 0u); }
+fn outPhi(q: vec3f) -> f32 { let g = q + QO; let b = floor(g / 8.0); return phiIn(g - b * 8.0, entryO(vec3i(b))); }
 fn anyPhi(q: vec3f, tank: bool) -> f32 { if (tank) { return phiAt(q); } return outPhi(q); }
 fn anyN(q: vec3f, tank: bool) -> vec3f { // all six looks go out at once: one after the other they would wait three times
   var a = q + 1.0; var b = q - 1.0; var u: vec3f; var v: vec3f;
   if (tank) { u = vec3f(phiAt(vec3f(a.x, q.yz)), phiAt(vec3f(q.x, a.y, q.z)), phiAt(vec3f(q.xy, a.z))); v = vec3f(phiAt(vec3f(b.x, q.yz)), phiAt(vec3f(q.x, b.y, q.z)), phiAt(vec3f(q.xy, b.z))); }
   else { let F = vec3f(FN.x, outBox[1].w * 2.0 / V.h, FN.z); let i = (q > vec3f(0.0)) & (q < F); let o = i.yxx & i.zzy; // stay on this side of the glass
     a = select(a, vec3f(-0.002), (a > vec3f(0.0)) & (a < F) & o); b = select(b, F + 0.002, (b > vec3f(0.0)) & (b < F) & o);
-    u = vec3f(outPhi(vec3f(a.x, q.yz)), outPhi(vec3f(q.x, a.y, q.z)), outPhi(vec3f(q.xy, a.z))); v = vec3f(outPhi(vec3f(b.x, q.yz)), outPhi(vec3f(q.x, b.y, q.z)), outPhi(vec3f(q.xy, b.z))); }
+    let g = q + QO; let ga = a + QO; let gb = b + QO; let g0 = vec3f(ga.x, g.yz); let g1 = vec3f(g.x, ga.y, g.z); let g2 = vec3f(g.xy, ga.z); let g3 = vec3f(gb.x, g.yz); let g4 = vec3f(g.x, gb.y, g.z); let g5 = vec3f(g.xy, gb.z); let b0 = floor(g0 / 8.0); let b1 = floor(g1 / 8.0); let b2 = floor(g2 / 8.0); let b3 = floor(g3 / 8.0); let b4 = floor(g4 / 8.0); let b5 = floor(g5 / 8.0);
+    let e0 = entryO(vec3i(b0)); let e1 = entryO(vec3i(b1)); let e2 = entryO(vec3i(b2)); let e3 = entryO(vec3i(b3)); let e4 = entryO(vec3i(b4)); let e5 = entryO(vec3i(b5)); u = vec3f(phiIn(g0 - b0 * 8.0, e0), phiIn(g1 - b1 * 8.0, e1), phiIn(g2 - b2 * 8.0, e2)); v = vec3f(phiIn(g3 - b3 * 8.0, e3), phiIn(g4 - b4 * 8.0, e4), phiIn(g5 - b5 * 8.0, e5)); }
   return normalize(vec3f(0.0, 1e-6, 0.0) + (u - v) / max(a - b, vec3f(0.05)));
 }
 var<private> bold = false; // hitWater: longer steps, for light and for whatever does not have to be sharp
@@ -67,30 +68,31 @@ fn hitWater(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, maxit: i32) -> WHit {
   if (lo >= hi || lo > tmax) { if (inside && tmax > 1e-4) { return WHit(1e-4, rd, 2); } return none; }
   let sc = 2.0 / V.h; let o = ro * sc; let te = min(hi, tmax) * sc; var t = lo * sc; let bx = select(1e9, b.x * sc, tk); let by = select(-1e9, b.y * sc, tk); var tank = tk && b.x <= 0.0;
   let s = select(1.0, -1.0, inside); let inv = 1.0 / rd; var prev = t; var hit = false; let sh = select(0u, 4u, inside); if (tank) { t += 0.01; }
+  var p = 0.0; var pv = 1e-4;
   for (var i = 0; i < maxit; i++) {
     if (t >= te) { break; } let now = t >= bx && t < by;
     if (now != tank) { // through the glass, or through the open top: a flat interface if there is water on one side only
-      let tc = select(by, bx, now); if (now && tc > prev && outPhi(o + rd * (tc - 0.02)) * s < 0.0) { t = tc - 0.02; hit = true; break; } // stepped over a thin film on the glass
+      let tc = select(by, bx, now);
       tank = now; if (anyPhi(o + rd * (tc + 0.05), now) * s < 0.0) { let n = boxN(ro + rd * (tc / sc), vec3f(0.0), L); return WHit(tc / sc, select(n, -n, now == inside), 2); }
-      t = max(t, tc) + 0.01; prev = t; continue;
+      t = max(t, tc) + 0.01; prev = t; pv = 1e-4; continue;
     }
-    let q = o + rd * t; var p = 0.0; let stop = select(select(1e9, bx, t < bx), by, now) + 0.002;
+    let q = o + rd * t; let stop = select(select(1e9, bx + select(0.002, -0.02, t < bx - 0.021), t < bx), by + 0.002, now); // last look before the glass always at the same distance: whether a film thinner than a step is seen must not depend on where the steps fall
     if (now) {
       let p0 = phiAt(q); /* together with the mark of the brick */ let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let d = i32((bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))] >> sh) & 15u);
       if (d > 0) { // leave the cube of (d-1) neighbouring pure bricks
-        let m = max((vec3f(bc - (d - 1)) * 8.0 - q) * inv, (vec3f(bc + d) * 8.0 - q) * inv); prev = t; t = min(t + max(min(m.x, min(m.y, m.z)), 0.0) + 0.02, stop); continue;
+        let m = max((vec3f(bc - (d - 1)) * 8.0 - q) * inv, (vec3f(bc + d) * 8.0 - q) * inv); prev = t; pv = p0 * s; t = min(t + max(min(m.x, min(m.y, m.z)), 0.0) + 0.02, stop); continue;
       }
       p = p0 * s;
     } else {
-      let c = floor((q + QO) / 8.0); let ob = outBrick(vec3i(c)); if (!inside && (ob & 0xffffu) == 0u) { let r = f32(max(ob >> 16u, 1u) - 1u) * 8.0; let l = c * 8.0 - QO; let m = max((l - r - q) * inv, (l + 8.0 + r - q) * inv); prev = t; t = min(t + max(min(m.x, min(m.y, m.z)), 0.0) + 0.02, stop); continue; }
-      p = outPhi(q) * s;
+      let g = q + QO; let c = floor(g / 8.0); let f = g - c * 8.0; let ob = entryO(vec3i(c)); if (!inside && ob > 0xffffu) { let r = f32((ob >> 16u) - 1u) * 8.0; let m = max((-r - f) * inv, (8.0 + r - f) * inv); prev = t; pv = 2.5; t = min(t + max(min(m.x, min(m.y, m.z)), 0.0) + 0.02, stop); continue; }
+      p = phiIn(f, ob) * s;
     }
     if (p < 0.0) { hit = true; break; }
-    prev = t; t = min(t + select(clamp(p * 0.62, 0.3, 1.6), clamp(p * 0.9, 0.6, 2.5), bold), stop);
+    prev = t; pv = p; t = min(t + select(clamp(p * 0.62, 0.3, 1.6), clamp(p * 0.9, 0.6, 2.5), bold), stop);
   }
   if (hit) {
     // Where the straight line between the two sides crosses zero, twice; the side that stays counts half (Illinois), so that both close in.
-    var a = prev; var c = t; var fa = max(anyPhi(o + rd * a, tank) * s, 1e-4); var fc = min(anyPhi(o + rd * c, tank) * s, -1e-4);
+    var a = prev; var c = t; var fa = max(pv, 1e-4); var fc = min(p, -1e-4);
     for (var i = 0; i < 2; i++) { let m = mix(a, c, clamp(fa / (fa - fc), 0.02, 0.98)); let f = anyPhi(o + rd * m, tank) * s; if (f < 0.0) { c = m; fc = f; fa *= 0.5; } else { a = m; fa = max(f, 1e-6); fc *= 0.5; } }
     let tt = mix(a, c, clamp(fa / (fa - fc), 0.0, 1.0)); return WHit(tt / sc, anyN(o + rd * tt, tank), 1);
   }

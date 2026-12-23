@@ -639,16 +639,16 @@ fn one(i: u32) -> u32 {
     if (all(abs(p - P.sink.xyz) < P.sinkExt.xyz)) { pos[i] = GONE; return 0u; }
   }
   // For fluid.js, watch: 2 = it is at the open top or the rim or will be in a tenth of a second, 1 = in three tenths.
-  let r = v / P.h; if (P.open > 0u && max(p.y, p.y + r.y * 0.3) > P.rim - 1.0) { let e = select(select(0u, 1u, leaves(p + r * 0.3) || leaves(p + r * 0.2)), 2u, leaves(p) || leaves(p + r * 0.1)); if (e > atomicLoad(&OH[8])) { atomicMax(&OH[8], e); } }
+  let r = v / P.h; var soon = 0u; if (P.open > 0u && max(p.y, p.y + r.y * 0.3) > P.rim - 1.0) { soon = select(select(0u, 4u, leaves(p + r * 0.3) || leaves(p + r * 0.2)), 8u, leaves(p) || leaves(p + r * 0.1)); }
   let ap = (1.0 - P.affDamp) * (1.0 - free);
   pos[i] = placed(p, id); vel[i] = kept(vec4f(v, sz.g.z * ap), u32(fract(f32(P.frame & 1023u) * 0.618034) * 8192.0));
   aff[i] = vec4u(pack2x16float(sx.g.xy * ap), pack2x16float(vec2f(sx.g.z, sy.g.x) * ap), pack2x16float(sy.g.yz * ap), pack2x16float(sz.g.xy * ap));
-  return select(0u, 1u, 0.5 * dot(v, v) > 0.999 * P.foamE.x) | select(0u, 2u, p.y > Nf.y - 9.0 || (p.y > P.rim - 3.5 && min(min(p.x, Nf.x - p.x), min(p.z, Nf.z - p.z)) < 5.0)); // 2.5 cells more than outlist.edge asks for: `shift` still moves it, next to stone by up to 2.4
+  return soon | select(0u, 1u, 0.5 * dot(v, v) > 0.999 * P.foamE.x) | select(0u, 2u, p.y > Nf.y - 9.0 || (p.y > P.rim - 3.5 && min(min(p.x, Nf.x - p.x), min(p.z, Nf.z - p.z)) < 5.0)); // 2.5 cells more than outlist.edge asks for: `shift` still moves it, next to stone by up to 2.4
 }
 // Most groups of 256 parcels lie in calm water or deep down. whitewater.spawn and outlist.edge leave those out: bit 0 = nothing fast, bit 1 = nothing near the rim.
 var<workgroup> note: atomic<u32>;
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
-  if (g.x < CT[0]) { let f = one(g.x); if (f != 0u) { atomicOr(&note, f); } } workgroupBarrier(); if (l == 0u) { idle[w.x] = 3u & ~atomicLoad(&note); }
+  if (g.x < CT[0]) { let f = one(g.x); if (f != 0u) { atomicOr(&note, f); } } workgroupBarrier(); if (l == 0u) { let f = atomicLoad(&note); idle[w.x] = 3u & ~f; if (f > 3u) { atomicMax(&OH[8], select(1u, 2u, f > 7u)); } }
 }
 //#kernel shift
 //#if TEX

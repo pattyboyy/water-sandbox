@@ -7,7 +7,7 @@ try {
   await b.navigate(`http://127.0.0.1:${s.address().port}/?test=1&scene=${scene}&q=${q}`); await new Promise(r => setTimeout(r, 500)); await b.evaluate('app.ready');
   await b.evaluate(`Object.assign(app.renderer.camera, ${JSON.stringify(camera)}); app.advance(${+frames}, 1/60, 1000)`);
   for (const [name, js] of Object.entries(vars)) {
-    await b.evaluate(`(async () => { ${js}; const f = app.fluid; f.setParams(1/60, 2); const e = app.gpu.device.createCommandEncoder(); app.gpu.prof.begin(); f.encodeSurface(e); app.gpu.prof.end(e); app.gpu.device.queue.submit([e.finish()]); for (let i = 0; i < 24; i++) { app.gpu.prof.begin(); await app.draw(); } await app.gpu.device.queue.onSubmittedWorkDone(); })()`);
+    await b.evaluate(`(async () => { ${js}; const f = app.fluid; f.setParams(1/60, 2); const e = app.gpu.device.createCommandEncoder(); app.gpu.prof.begin(); if (!f.asleep()) { f.spilt = false; f.ahead(e, 'QA', 'QB', 'QC'); f.encodeSpill(e); } f.encodeSurface(e); f.cleared.clear(); app.gpu.prof.end(e); app.gpu.device.queue.submit([e.finish()]); for (let i = 0; i < 24; i++) { app.gpu.prof.begin(); await app.draw(); } await app.gpu.device.queue.onSubmittedWorkDone(); })()`);
     const r = await b.send('Page.captureScreenshot', { format: 'png' }); writeFileSync(`${out}_${name}.png`, Buffer.from(r.data, 'base64'));
   }
   console.log('errors:', errs.length ? errs.slice(0, 5).join('\n') : 'none');

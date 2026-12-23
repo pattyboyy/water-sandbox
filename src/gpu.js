@@ -159,7 +159,7 @@ export class GPU {
       const e = { binding: i, visibility: V }; names.push(name);
       const type = t || r?.type; const d = `@group(0) @binding(${i}) var`;
       if (this.structs[type]) structs.add(this.structs[type]);
-      if (mode === 'u') { e.buffer = { type: 'uniform' }; src += `${d}<uniform> ${name}: ${type === 'Body' ? `array<Body, ${r.count}>` : type};\n`; }
+      if (mode === 'u') { e.buffer = { type: 'uniform' }; src += `${d}<uniform> ${name}: ${type === 'Body' || (!t && type === 'vec4f' && r.count > 1) ? `array<${type}, ${r.count}>` : type};\n`; }
       else if (mode === 'r' || mode === 'rw' || mode === 'a') {
         if (!type) throw new Error(`no type for buffer ${name}`);
         e.buffer = { type: mode === 'r' ? 'read-only-storage' : 'storage' };

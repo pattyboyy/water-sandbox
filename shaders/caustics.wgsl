@@ -1,6 +1,6 @@
 //#include scene.wgsl
 //#kernel photons
-//#use V:u bodies:u phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t topTex:t bricksB:r:u32 smp:s photon:rw
+//#use V:u bodies:u phiTex:t outIdx:r outBox:u phiO:t foamTex:t mistTex:t foamMap:t solidTex:t topTex:t bricksB:r:u32 smp:s photon:rw
 // A lattice of sun rays is refracted through the water until it lands on something opaque.
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
   let n = V.pn; if (any(g.xy >= n)) { return; }
@@ -10,8 +10,8 @@
   // After four surfaces the ray goes straight on. All rays wait for the last one, and hardly any has more ahead of it.
   bold = true; for (var i = 0; i < 5; i++) {
     let h = hitOpaque(ro, rd, 60.0); var w = WHit(h.t, vec3f(0.0), 0); if (i < 4) { w = hitWater(ro, rd, h.t, inside, 170); }
-    var s = 0.0; if (inside) { s = select(h.t, w.t, w.kind != 0); }
-    else if (i == 4 && h.id != NONE) { // straight on, but not undimmed: over the place where it lands may still be the pool, or the rest of it if the ray is in a bubble
+    var s = 0.0; if (inside && (i < 4 || ro.y < V.waterY)) { s = select(h.t, w.t, w.kind != 0); }
+    else if (i == 4 && h.id != NONE) { // straight on (from inside a flying lump too: below it is air), but not undimmed: over the place where it lands may still be the pool, or the rest of it if the ray is in a bubble
       let q = ro + rd * h.t; if (all(q.xz > vec2f(0.0)) && all(q.xz < V.L.xz)) { s = max(max(select(V.waterY, textureLoad(topTex, vec2i(q.xz / V.h), 0).z, V.foamK > 0.0) - q.y, 0.0) / V.sunW.y - wet, 0.0); }
     }
     wet += s; T *= exp(-(V.absorb.rgb + V.scat.rgb * 0.5) * s);
@@ -26,7 +26,7 @@
   let j = (g.x + g.y * n.x) * 2u; photon[j] = vec4f(ro, id); photon[j + 1u] = vec4f(T, wet);
 }
 //#kernel pick
-//#use V:u bodies:u phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 smp:s pickOut:rw
+//#use V:u bodies:u phiTex:t outIdx:r outBox:u phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 smp:s pickOut:rw
 @compute @workgroup_size(1) fn main() {
   let rd = normalize(V.pickDir.xyz); let ro = V.eye.xyz; let h = hitOpaque(ro, rd, 1e3); let w = hitWater(ro, rd, h.t, insideWater(ro), 300);
   pickOut[0] = vec4f(ro + rd * h.t, f32(h.id)); pickOut[1] = vec4f(ro + rd * w.t, f32(w.kind)); pickOut[2] = vec4f(rd, 0.0);

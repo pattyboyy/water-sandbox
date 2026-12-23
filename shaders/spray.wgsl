@@ -19,12 +19,15 @@ fn onto(q0: vec3f, k: f32) -> vec3f {
   var q = q0; let n = vec3f(f32(NX), f32(NY), f32(NZ)); if (any(q < vec3f(0.0)) || any(q > n)) { return q; }
   for (var i = 0; i < 2; i++) { let s = textureSampleLevel(cohT, smp, q / n, 0.0); let w = s.w / P.w0; if (w < 0.02) { break; } q += s.xyz / s.w * 0.5 * k * smoothstep(0.02, 0.2, w) * (1.0 - smoothstep(0.9, 1.3, w)); } return q; }
 struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) c: vec4f, @location(2) @interpolate(flat) d: vec4f, @location(3) @interpolate(flat) ax: vec4f, @location(4) @interpolate(flat) v: vec4f };
-/// One triangle around the square that a drop may cover: half as many corners as two triangles, and corners are what drops cost. The rest is cut off in fs.
-fn corner(vi: u32) -> vec2f { return array<vec2f, 3>(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3))[vi % 3u]; }
+/// One triangle around the drop: half as many corners as two. A drop is a line of `t` times its radius to either side, as thick as the drop, with round ends;
+/// this is (within 1 %) the smallest triangle that holds it. x and y in radii. The rest is cut off in fs.
+fn corner(vi: u32, t: f32) -> vec2f {
+  let k = 1.7320508 + t; let j = vi % 3u; if (j == 2u) { return vec2f(0.0, (2.0 * t * k + k * k + 1.0) / (k * k - 1.0)); } return vec2f(select(-1.0, 1.0, j == 1u) * (t + k), -1.0);
+}
 //#if HALF
-const LUMPS = 2u; const CHIP = 1.224; const LUMP = 0.492; const FINE = 3u; /* as in grid.wgsl */ // phones: 16 drops for a parcel, two of them large, and 3 for a piece of spray. That is as many per litre as on the smallest size for computers, for parcels that hold 2.4 times as much
+const LUMPS = 2u; const CHIP = 1.224; const LUMP = 0.492; const SHOWN = 16u; const FINE = 3u; /* as in grid.wgsl */ // phones: 16 drops for a parcel, two of them large, and 3 for a piece of spray. That is as many per litre as on the smallest size for computers, for parcels that hold 2.4 times as much
 //#else
-const LUMPS = 1u; const LUMP = 0.62; const FINE = 1u;
+const LUMPS = 1u; const LUMP = 0.62; const SHOWN = 8u; const FINE = 1u;
 //#endif
 /// Light reaching a drop inside a cloud of drops: x sun visibility, y sky visibility, z local crowding.
 fn thick(q: vec3f) -> f32 { // extinction per cell, inside the tank
@@ -39,14 +42,14 @@ fn cloud(q: vec3f) -> vec3f {
 /// Where water flies in threads and clumps nearly all of it stays in one lump with specks around it. Between them it has been shattered:
 /// a few specks are drawn, and the rest is too fine to see one by one. Air tears apart whatever is too large for its speed (Weber number 12).
 fn piece(id: f32, k: u32, v: vec3f) -> vec4f {
-  let u = u32(id * 16777215.0); seed = hash(u * 8u + 5u); let kind = rnd(); let whole = smoothstep(0.42, 0.78, 0.62 * smoothstep(0.3, 0.7, thrown(v, P.gravity.xyz, P.time)) + 0.38 * kind);
+  let u = u32(id * 16777215.0); var size = 0.0; if (k < LUMPS) { seed = hash(u * 8u + 5u); let kind = rnd(); let whole = smoothstep(0.42, 0.78, 0.62 * smoothstep(0.3, 0.7, thrown(v, P.gravity.xyz, P.time)) + 0.38 * kind); size = P.h * LUMP * pow(mix(0.05, 0.95, whole), 1.0 / 3.0); }
   seed = hash(u * 8u + k + 77u); let a = rnd(); var d = mix(0.0009, 0.006, a * a * a)
 //#if HALF
     * CHIP;
 //#else
     * sqrt(P.h / 0.0267);
 //#endif
-  if (k < LUMPS) { d = P.h * LUMP * pow(mix(0.05, 0.95, whole), 1.0 / 3.0); }
+  if (k < LUMPS) { d = size; }
   d = min(d, 0.72 / max(dot(v, v), 1.0)); let th = rnd() * 6.2831853; let z = rnd() * 2.0 - 1.0; let far = select(mix(0.2, 1.3, rnd()), 0.35 * rnd(), k == 0u);
   let o = vec3f(sqrt(1.0 - z * z) * vec2f(cos(th), sin(th)), z) * far + v / max(length(v), 0.1) * (rnd() - 0.5) * select(1.6, 0.0, k == 0u); return vec4f(o, d * 0.5);
 }
@@ -56,15 +59,15 @@ fn scene(w: vec3f, d: vec3f, T: f32, lod: f32, miss: vec3f) -> vec3f {
   let uv = vec2f(dot(r, V.right.xyz) / dot(V.right.xyz, V.right.xyz), dot(r, V.up.xyz) / dot(V.up.xyz, V.up.xyz)) / fz * vec2f(0.5, -0.5) + 0.5; let e = smoothstep(vec2f(-0.02), vec2f(0.06), min(uv, 1.0 - uv));
   return mix(miss, min(textureSampleLevel(bloomD, smp, clamp(uv, vec2f(0.0), vec2f(1.0)), lod).rgb, vec3f(60.0)), e.x * e.y);
 }
-/// Billboard for a drop of radius rad (metres) at w moving with velocity v.
-fn drop(w: vec3f, v: vec3f, rad: f32, alpha: f32, glass: f32, c: vec2f) -> VO {
-  let li = cloud(w / P.h);
+/// Billboard for a drop of radius rad (metres) at w moving with velocity v. Everything but place and uv is the same all over the triangle and taken from its first corner (flat): the others leave it out.
+fn drop(w: vec3f, v: vec3f, rad: f32, alpha: f32, glass: f32, vi: u32) -> VO {
   var o: VO; o.pos = vec4f(9.0, 9.0, 0.0, 1.0); let r = w - V.eye.xyz; let fz = dot(r, V.fwd.xyz); if (fz < 0.05) { return o; }
   let rr = dot(V.right.xyz, V.right.xyz); let uu = dot(V.up.xyz, V.up.xyz); let c0 = vec2f(dot(r, V.right.xyz) / rr, dot(r, V.up.xyz) / uu) / fz;
   let r1 = r - v * 0.0022; /* shutter time in seconds */ let z1 = max(dot(r1, V.fwd.xyz), 0.05); let c1 = vec2f(dot(r1, V.right.xyz) / rr, dot(r1, V.up.xyz) / uu) / z1;
   let px = V.ores.zw * 2.0; let rp = rad / fz / vec2f(sqrt(rr), sqrt(uu)); let rs = max(rp, px * 0.62); let cov = rp.y / rs.y;
   let dp = (c1 - c0) / px; let l = length(dp); let ax = select(vec2f(1.0, 0.0), dp / max(l, 1e-4), l > 0.3); let ay = vec2f(-ax.y, ax.x); let s = rs / px; let len = s.y + l * 0.5 + 0.5;
-  let pp = (c0 + c1) * 0.5 + (ax * c.x * len + ay * c.y * s.y) * px; o.pos = vec4f(pp, 0.5, 1.0); o.uv = c;
+  let c = corner(vi, len / s.y - 1.0) * s.y * (1.0 + 0.06 * smoothstep(1.2, 3.0, s.y)); /* large ones wobble, see fs */ let pp = (c0 + c1) * 0.5 + (ax * c.x + ay * c.y) * px; o.pos = vec4f(pp, 0.5, 1.0); o.uv = c / vec2f(len, s.y);
+  if (vi % 3u != 0u) { return o; } let li = cloud(w / P.h);
   // average radiance of a drop: transmitted surroundings, forward-peaked sunlight, and the white of multiple scattering
   let mu = dot(normalize(r), V.sun.xyz); let hg = 0.51 / pow(1.49 - 1.4 * mu, 1.5) / 12.566; let up = max(vec3f(0.0), light[1].rgb * 0.282 + light[2].rgb * 0.4886); let sunl = light[0].rgb;
   let back = scene(w, vec3f(0.0), 0.0, 3.0, vec3f(0.0)) * 0.6; let E = up * 0.22 * li.y + max((sunl * V.sun.y + up) * 0.07 * li.y, back) + sunl * li.x * (hg + 0.085) + (sunl * mix(li.x, 0.35, 0.3) * 0.2 + up * 0.2 * li.y) * li.z; /* measured against photos of spray: lumps are full of small bubbles and as white as foam */
@@ -83,12 +86,14 @@ fn seen(p: vec2f, d: f32) -> f32 {
 }
 @fragment fn fs(i: VO) -> @location(0) vec4f {
   // drops of more than a few millimetres are never round: they wobble between flat and long, with a lobe or two
-  let id = floor(i.d.z / 4.0); let glass = i.d.z - 4.0 * id; let th = atan2(i.uv.y, i.uv.x); let bigd = smoothstep(1.2, 3.0, i.d.y); let ph = id * 2.399 + P.time * (9.0 + id * 0.6);
-  let wob = 1.0 - bigd * (0.17 + 0.17 * sin(2.0 * th + ph) * sin(ph * 0.7) + 0.06 * sin(3.0 * th + id)); let uv = i.uv / wob; let r2 = dot(uv, uv); if (abs(uv.y) >= 1.0 || i.uv.x > 1.0 || i.uv.y > 1.0) { discard; } let vis = seen(i.pos.xy, i.d.x); if (vis <= 0.0) { discard; }
+  let id = floor(i.d.z / 4.0); let glass = i.d.z - 4.0 * id; let bigd = smoothstep(1.2, 3.0, i.d.y); var uv = i.uv;
+  if (bigd > 0.0) { let th = atan2(uv.y, uv.x); let ph = id * 2.399 + P.time * (9.0 + id * 0.6); uv /= 1.0 - bigd * (0.17 + 0.17 * sin(2.0 * th + ph) * sin(ph * 0.7) + 0.06 * sin(3.0 * th + id)); }
+  let r2 = dot(uv, uv); if (abs(uv.y) >= 1.0 || any(abs(i.uv) > vec2f(1.0))) { discard; return vec4f(0.0); } // more than half of all pixels end here, and some cards would go on in spite of the discard
   let big = smoothstep(1.7, 3.8, i.d.y); 
   // Motion blur: the share of the shutter time for which the moving ball covers this pixel.
   let R = i.d.y; let L = i.v.w; let x = uv.x * (R + L * 0.5 + 0.5); let y = uv.y * R; let w = sqrt(max(R * R - y * y, 0.0));
-  let lap = max(min(x + L * 0.5 + 0.5, w) - max(x - L * 0.5 - 0.5, -w), 0.0) / (L + 1.0); var a = vis * i.c.a * min(lap, 1.0) * mix(smoothstep(1.0, 0.2, abs(uv.y)), 1.0, big); if (a < 0.004) { discard; } var c = i.c.rgb;
+  let lap = max(min(x + L * 0.5 + 0.5, w) - max(x - L * 0.5 - 0.5, -w), 0.0) / (L + 1.0); var a = i.c.a * min(lap, 1.0) * mix(smoothstep(1.0, 0.2, abs(uv.y)), 1.0, big); if (a < 0.004) { discard; return vec4f(0.0); }
+  a *= seen(i.pos.xy, i.d.x); if (a < 0.004) { discard; return vec4f(0.0); } var c = i.c.rgb;
   if (big > 0.0) {
     let q = i.ax.xy * uv.x + i.ax.zw * uv.y; let n = normalize(normalize(V.right.xyz) * q.x + normalize(V.up.xyz) * q.y - i.v.xyz * sqrt(max(1.0 - r2, 0.0)));
     let ci = max(-dot(i.v.xyz, n), 0.0); let F = 0.02 + 0.98 * pow(1.0 - ci, 5.0); let d1 = refract(i.v.xyz, n, 1.0 / 1.333); let n2 = normalize(n - 2.0 * dot(n, d1) * d1); var d2 = refract(d1, -n2, 1.333); if (dot(d2, d2) < 0.5) { d2 = d1; }
@@ -100,31 +105,30 @@ fn seen(p: vec2f, d: f32) -> f32 {
   return vec4f(c * a, a);
 }
 //#kernel draw
-//#use V:u P:u wpos:r wvel:r sprayIdx:r tDepth:t light:r skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
+//#use V:u P:u wpos:r wvel:r flyIdx:r tDepth:t light:u skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> VO {
-  let i = sprayIdx[vi / (3u * FINE)]; let q = wpos[i]; let v = wvel[i]; seed = hash(i); if (q.w <= 0.0) { var o: VO; o.pos = vec4f(9.0, 9.0, 0.0, 1.0); return o; }
+  let i = flyIdx[vi / (3u * FINE)]; let q = wpos[i]; let v = wvel[i]; seed = hash(i); if (q.w <= 0.0) { var o: VO; o.pos = vec4f(9.0, 9.0, 0.0, 1.0); return o; }
   var p = q.xyz; var u = v.w;
 //#if HALF
   let k = vi / 3u % FINE; if (k > 0u) { seed = hash(i * 4u + k); let z = rnd() * 2.0 - 1.0; let th = rnd() * 6.2831853; p += vec3f(sqrt(1.0 - z * z) * vec2f(cos(th), sin(th)), z) * mix(0.2, 1.2, rnd()) + v.xyz / max(length(v.xyz), 0.1) * (rnd() - 0.5) * 1.6; u = rnd();
     let e = vec2f(f32(NX), f32(NZ)) - 0.05; if (q.y < P.rim && all(q.xz > vec2f(0.0)) && all(q.xz < e + 0.05)) { p = vec3f(clamp(p.x, 0.05, e.x), p.y, clamp(p.z, 0.05, e.y)); } } // held by the glass
 //#endif
-  return drop(onto(p, 0.8) * P.h, v.xyz, mix(0.0009, 0.0042, u * u * u) * lump(v.xyz), 0.85 * smoothstep(0.0, 0.3, q.w), 0.75, corner(vi));
+  return drop(onto(p, 0.8) * P.h, v.xyz, mix(0.0009, 0.0042, u * u * u) * lump(v.xyz), 0.85 * smoothstep(0.0, 0.3, q.w), 0.75, vi);
 }
 //#kernel drops
-//#use V:u P:u pos:r vel:r dropIdx:r tDepth:t light:r skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
+//#use V:u P:u pos:r vel:r dropIdx:r tDepth:t light:u skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
 // Simulation particles that broke away from the bulk: each stands for h^3/8 of water, shown as eight droplets (phones: 16).
-@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
-  let e = dropIdx[ii]; let i = e & 0xffffffu; let p = vec4f(place(pos[i]), f32(pos[i].y >> 26u) / 64.0); let v = speed(vel[i]).xyz;
-  let k = vi / 3u;
-  let c = piece(p.w, k, v); return drop(onto(p.xyz + c.xyz, 0.9) * P.h, v, c.w, f32(e >> 24u) / 255.0, 1.0, corner(vi));
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> VO {
+  let e = dropIdx[vi / (3u * SHOWN)]; let i = e & 0xffffffu; let p = vec4f(place(pos[i]), f32(pos[i].y >> 26u) / 64.0); let v = speed(vel[i]).xyz;
+  let c = piece(p.w, vi / 3u % SHOWN, v); return drop(onto(p.xyz + c.xyz, 0.9) * P.h, v, c.w, f32(e >> 24u) / 255.0, 1.0, vi);
 }
 //#kernel spill
-//#use V:u P:u outP:r outA:r tDepth:t light:r skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
+//#use V:u P:u outP:r outSee:r tDepth:t light:u skyTex:t smpR:s mistTex:t cloudTex:t bloomD:t cohT:t smp:s
 // The same droplets once they have left the tank; splashes off the ground are single small drops.
-@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
-  let i = min(ii, u32(MAXO) - 1u); let q = outP[i * 2u]; let v = outP[i * 2u + 1u]; let k = vi / 3u; if (ii >= u32(MAXO) || q.w <= 0.0 || (v.w < 0.5 && k > 0u) || (v.w > 0.5 && outA[i] < 0.02)) { var o: VO; o.pos = vec4f(9.0, 9.0, 0.0, 1.0); return o; }
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> VO {
+  let e = outSee[vi / (3u * SHOWN)]; let i = e & 0xfffffu; let q = outP[i * 2u]; let v = outP[i * 2u + 1u]; let k = vi / 3u % SHOWN; if (q.w <= 0.0 /* glass.spat took it since */ || (v.w < 0.5 && k > 0u)) { var o: VO; o.pos = vec4f(9.0, 9.0, 0.0, 1.0); return o; }
   let fresh = clamp(v.w - 1.0, 0.0, 1.0); let c = piece(fract(q.w), k, v.xyz);
-  var d = drop(onto(q.xyz / P.h + c.xyz, 0.9) * P.h, v.xyz, c.w * select(1.0 + fresh * 1.5, 0.35 + v.w, v.w < 0.5), select(1.0, outA[i], v.w > 0.5), 1.0, corner(vi));
+  var d = drop(onto(q.xyz / P.h + c.xyz, 0.9) * P.h, v.xyz, c.w * select(1.0 + fresh * 1.5, 0.35 + v.w, v.w < 0.5), f32(e >> 20u) / 4095.0, 1.0, vi); if (vi % 3u != 0u) { return d; }
   // water that has just crossed the rim is still clear and takes the colour of the water below it
   let up = max(vec3f(0.0), light[1].rgb * 0.282 + light[2].rgb * 0.4886); let body = (light[0].rgb * V.sun.y + up) * (0.09 * exp(-V.absorb.rgb * 1.6) + V.scat.rgb * 0.6);
   let f = smoothstep(0.0, 0.85, fresh); d.c = vec4f(mix(d.c.rgb, body, f * 0.85), d.c.a * mix(1.0, 0.45, f)); return d;

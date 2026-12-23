@@ -148,7 +148,7 @@ fn one(c: vec3i) {
     let r = mix(P.dropR, P.surfR, smoothstep(0.35, 2.2, s.w)) * bulk - 1.2 * (1.0 - bulk);
     d = min(length(s.xyz / s.w) - r, 2.5); // moment distance: keeps thin sheets
     d = min(d, dens(s.w));  // density test: solid interior
-    if (P.sheets > 0u && s.w > 0.05 && s.w < 0.75 * P.w0) { d = sheet(c, q, s, d); }
+    if (P.sheets > 0u && s.w > 0.05 && s.w < 0.66 * P.w0) { d = sheet(c, q, s, d); }
     if (P.sheets > 0u && d < 1.0 && s.w < 1.1 * P.w0) { d = min(d + 2.2 * (1.0 - holds(q)), 2.5); }
   }
   // Particles cannot enter solids, so the density fades next to them. Continue the liquid into the solid from
@@ -185,11 +185,11 @@ fn one(c: vec3i) {
   let j = atomicAdd(&DA[1], 1u); if (j < u32(MAXW)) { dropIdx[j] = i | (u32(a * 255.0) << 24u); }
 }
 //#kernel mist
-//#use mistA:r:u32 foamB:a DA:rw out:w
+//#use mistA:r:u32 foamB:a DA:rw OH:r WH:r out:w
 // Droplets per coarse cell, for sunlight, reflections and refractions. Marks the blocks that rays must not skip: every one from which a look can reach this value, half a cell beyond its edge.
 // foamB, bit 0: foam (whitewater.resolve). Bit 1: drops. Bit 2: so many that they show as haze in the direct view.
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u) {
-  if (all(g == vec3u(0u))) { DA[0] = 3u * SHOWN; DA[1] = min(DA[1], u32(MAXW)); DA[2] = 0u; DA[3] = 0u; } // for drawing them
+  if (all(g == vec3u(0u))) { DA[0] = 3u * SHOWN * min(DA[1], u32(MAXW)); DA[1] = 1u; DA[2] = 0u; DA[3] = 0u; for (var k = 0u; k < 4u; k++) { DA[4u + k] = OH[12u + k]; DA[8u + k] = WH[4u + k]; } } // for drawing them, and next to it the same for the drops outside the tank and for foam: browsers check every buffer with such sizes on its own
   let H = vec3u(N) / 2u; if (any(g >= H)) { return; } var v = 0u;
   for (var k = 0; k < 27; k++) { let o = vec3i(k % 3, (k / 3) % 3, k / 9) - 1; let n = clamp(vec3i(g) + o, vec3i(0), vec3i(H) - 1); v += mistA[u32(n.x + N.x / 2 * (n.y + N.y / 2 * n.z))] * u32((2 - abs(o.x)) * (2 - abs(o.y)) * (2 - abs(o.z))); }
   v /= 64u; textureStore(out, g, vec4f(f32(v) / 256.0, 0.0, 0.0, 0.0)); if (v <= 6u) { return; } let f = select(2u, 6u, v > 119u); let to = select(vec3i(-1), vec3i(1), (g & vec3u(1u)) == vec3u(1u));

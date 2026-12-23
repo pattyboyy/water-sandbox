@@ -41,16 +41,6 @@ fn take() -> i32 { for (var k = 0; k < 3; k++) { let j = atomicAdd(&GN[0], 1u) %
         x.x = (f32(q.x) + rillWay(atomicLoad(&gBin[s])).x) * RD; x.y = f32(q.y) * RD - 1e-4; break; } }
     let s0 = select(0.0, paneW(L), out); gDrop[j] = vec4f(clamp(x.x, s0, s0 + paneW(L) - 1e-4), x.y, r, 0.0); }
 }
-//#kernel spat
-//#use P:u OH:r outP:rw gDrop:rw GN:a
-// Small drops that fly against the outside of the glass stick there. Once per frame, for the water in flight (spill.wgsl).
-@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= min(OH[5], u32(MAXO))) { return; } let q = outP[i * 2u]; let z = outP[i * 2u + 1u].w; if (q.w <= 0.0 || z > 0.5 || q.y <= 0.0 || q.y >= P.rim * P.h) { return; } let L = size3();
-  let d = vec2f(max(-q.x, q.x - L.x), max(-q.z, q.z - L.z)); let e = max(d.x, d.y); if (e < 0.0 || e > 0.006 || min(d.x, d.y) > 0.0) { return; }
-  seed = hash(i * 13u + hash(P.frame)); let r = 0.0011 + 0.0045 * z; let s = paneS(q.xyz, L); let v = outP[i * 2u + 1u].xyz; let along = vec2f(dot(v, paneT(s, L)), v.y);
-  let n = splats(length(along)); for (var k = 0; k < n; k++) { let j = atomicAdd(&GN[0], 1u) % u32(MAXG); if (gDrop[j].z > 0.0) { continue; } gDrop[j] = splat(vec2f(s + paneW(L), q.y), along, r, k); }
-  outP[i * 2u] = vec4f(q.xyz, 0.0);
-}
 //#kernel bin
 //#use P:u gDrop:r gBin:a
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {

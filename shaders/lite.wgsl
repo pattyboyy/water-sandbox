@@ -107,7 +107,7 @@ fn meets(p: vec3f, r: vec3f) -> bool {
 }
 
 //#kernel trace
-//#use V:u bodies:u phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 smp:s smpR:s skyTex:t light:r noiseTex:t dampTex:t cauFloor:t cauGround:t cauLight:t out:w outT:w
+//#use V:u bodies:u phiTex:t outIdx:r outBox:u phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 smp:s smpR:s skyTex:t light:u noiseTex:t dampTex:t cauFloor:t cauGround:t cauLight:t out:w outT:w
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
   let sz = vec2u(V.res.xy); if (any(g.xy >= sz)) { return; } seed = hash(g.x + hash(g.y + hash(V.frame))); spread = fract(52.9829189 * fract(dot(vec2f(g.xy), vec2f(0.06711056, 0.00583715))) + 0.618034 * f32(V.frame & 1023u));
   let uv = ((vec2f(g.xy) + 0.5 + V.jit.xy) * V.res.zw * 2.0 - 1.0) * vec2f(1.0, -1.0); var rd = normalize(V.fwd.xyz + V.right.xyz * uv.x + V.up.xyz * uv.y); var ro = V.eye.xyz;

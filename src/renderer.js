@@ -39,7 +39,7 @@ export class Renderer {
     this.LM = gpu.uniform('LM', { ext: 'array<vec4f,3>', box: 'array<vec4f,3>' });
     gpu.sampler('smpR', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
     this.skySize(fluid.small ? 1024 : 4096); gpu.texture('noiseTex', 'rgba16float', [1024, 1024], { mips: 11 });
-    gpu.buffer('light', 'vec4f', 11); gpu.buffer('expo', 'f32', 4); gpu.buffer('pickOut', 'vec4f', 4); gpu.buffer('photon', 'vec4f', this.opt.pn ** 2 * 2);
+    gpu.buffer('light', 'vec4f', 11, GPUBufferUsage.UNIFORM); gpu.buffer('expo', 'f32', 4); gpu.buffer('pickOut', 'vec4f', 4); gpu.buffer('photon', 'vec4f', this.opt.pn ** 2 * 2);
     const att = T.RENDER_ATTACHMENT | T.TEXTURE_BINDING;
     // Sunlight on the tank floor, on the ground and on objects. All three are drawn at once, side by side in cauRaw, with gaps so wide that no light shows up in the next map.
     const a = 1024 / half, gap = 32; this.maps = { cauFloor: [0, 0, 2 * a, a], cauGround: [0, a + gap, a, a], cauLight: [a + gap, a + gap, a, a] }; gpu.texture('cauRaw', 'rgba16float', [2 * a + gap, 2 * a + gap], { usage: att });
@@ -54,12 +54,12 @@ export class Renderer {
 
   async compile() {
     const g = this.gpu, R = g.res, f16 = R.hdr;
-    const alias = { out: f16, out2: f16, src: f16, prev: f16, hist: f16, low: f16, bloom: f16, srcT: R.tDepth, outT: R.tDepth, wetIn: R.wetTex, wetOut: R.wetTmp, cloudOut: R.cloudTex, outD: g.mipView(R.seaD0, 0), outN: g.mipView(R.seaN0, 0) };
+    const alias = { out: f16, src: f16, prev: f16, hist: f16, low: f16, bloom: f16, srcT: R.tDepth, outT: R.tDepth, wetIn: R.wetTex, wetOut: R.wetTmp, cloudOut: R.cloudTex, outD: g.mipView(R.seaD0, 0), outN: g.mipView(R.seaN0, 0) };
     const add = { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, over = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' };
-    const load = (f, o) => g.load(f, { ...o, alias }), draw = (k, b) => g.renderPipeline(k, { targets: [b ? { format: 'rgba16float', blend: { color: b, alpha: b } } : { format: this.format }] });
+    const load = (f, o) => g.load(f, { ...o, alias }), hdr = { format: 'rgba16float' }, draw = (k, t = { format: this.format }) => g.renderPipeline(k, { targets: [t].flat() }), drops = [{ ...hdr, blend: { color: over, alpha: over } }, { ...hdr, writeMask: 0 }]; // drops go on the picture but not into the history (post.taa)
     // The path tracer takes longest by far, so it goes first.
-    await Promise.all([this.setPlace(this.look.place), load('sky.wgsl', this.fluid.small ? { only: ['studio', 'irradiance', 'mip', 'noise'] } : {}), load('caustics.wgsl'), load('splat.wgsl').then(() => draw('splat.splat', add)), load('post.wgsl', { extra: { COARSE: this.fluid.small, BOTH: this.fluid.small } }).then(() => draw('post.present')),
-      load('spray.wgsl').then(() => Promise.all(['spray.draw', 'spray.drops', 'spray.spill'].map(k => draw(k, over)))), load('spill.wgsl', this.fluid.small ? { only: ['begin', 'move', 'end', 'cloud', 'cloudMap'] } : { extra: { FLOOR: true } }), ...(this.fluid.small ? [] : [load('ocean.wgsl'), load('ocean.wgsl', { variant: 'COL', only: ['fft'] })])]);
+    await Promise.all([this.setPlace(this.look.place), load('sky.wgsl', this.fluid.small ? { only: ['studio', 'irradiance', 'mip', 'noise'] } : {}), load('caustics.wgsl'), load('splat.wgsl').then(() => draw('splat.splat', { ...hdr, blend: { color: add, alpha: add } })), load('post.wgsl', { extra: { COARSE: this.fluid.small } }).then(() => Promise.all([draw('post.present'), draw('post.taa', [hdr, hdr])])),
+      load('spray.wgsl').then(() => Promise.all(['spray.draw', 'spray.drops', 'spray.spill'].map(k => draw(k, drops)))), load('spill.wgsl', this.fluid.small ? { only: ['begin', 'move', 'end', 'sweep', 'cloud', 'cloudMap'] } : { extra: { FLOOR: true } }), ...(this.fluid.small ? [] : [load('ocean.wgsl'), load('ocean.wgsl', { variant: 'COL', only: ['fft'] })])]);
     const enc = g.device.createCommandEncoder();
     g.compute(enc, 'init', p => { p.run('sky.noise', 128, 128, 1, { out: g.mipView(R.noiseTex, 0) }); this.mips(p, R.noiseTex); }); g.device.queue.submit([enc.finish()]);
   }
@@ -71,7 +71,7 @@ export class Renderer {
     const g = this.gpu; this.w = Math.max(16, w | 0); this.h = Math.max(16, h | 0); this.canvas.width = this.w; this.canvas.height = this.h;
     this.setScale(this.opt.scale);
     this.fit();
-    g.texture('histA', 'rgba16float', [this.w, this.h]); g.texture('histB', 'rgba16float', [this.w, this.h]); g.texture('full', 'rgba16float', [this.w, this.h], { usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | (this.fluid.small ? GPUTextureUsage.STORAGE_BINDING : GPUTextureUsage.COPY_DST) });
+    for (const n of ['histA', 'histB', 'full']) g.texture(n, 'rgba16float', [this.w, this.h], { usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
     this.nb = Math.max(3, Math.min(7, Math.floor(Math.log2(Math.min(this.w, this.h))) - 3)); const b = [this.w >> 1, this.h >> 1];
     g.texture('bloomD', 'rgba16float', b, { mips: this.nb }); g.texture('bloomU', 'rgba16float', b, { mips: this.nb }); this.reset = true;
   }
@@ -172,12 +172,11 @@ export class Renderer {
     }
     g.compute(enc, 'trace', p => p.run(this.tracer, d8(this.rw), d8(this.rh), 1, { out: R.hdr, outT: R.tDepth }));
     [R.histA, R.histB] = [R.histB, R.histA];
-    g.compute(enc, 'post', p => p.run('post.taa', d8(this.w), d8(this.h), 1, { src: R.hdr, srcT: R.tDepth, hist: R.histB, out: R.histA, out2: R.full }));
-    // Drops move too fast to be blended with earlier frames, and their edges are already smooth: they go on top, at full resolution.
-    if (!this.fluid.small) enc.copyTextureToTexture({ texture: R.histA.tex }, { texture: R.full.tex }, [this.w, this.h]);
-    const pass0 = enc.beginRenderPass({ label: 'spray', colorAttachments: [{ view: R.full.view, loadOp: 'load', storeOp: 'store' }], timestampWrites: g.prof.slot('spray') });
-    const sprites = (name, buf, off) => { const k = g.kernels[name]; pass0.setPipeline(k.pipeline); pass0.setBindGroup(0, g.bind(k)); pass0.drawIndirect(buf, off); };
-    sprites('spray.drops', R.DA.buf, 0); sprites('spray.spill', R.OH.buf, 16); if (this.fluid.cfg.foam && this.opt.foam > 0) sprites('spray.draw', R.WH.buf, 16); pass0.end();
+    // The traced picture blended with earlier frames; one goes on the screen, one is kept for the next frame. Drops move too fast to be blended, and their edges are already smooth: they go on top, at full resolution.
+    const pass0 = enc.beginRenderPass({ label: 'spray', colorAttachments: [R.full, R.histA].map(t => ({ view: t.view, loadOp: 'clear', storeOp: 'store' })), timestampWrites: g.prof.slot('spray') });
+    const use = (name, over) => { const k = g.kernels[name]; pass0.setPipeline(k.pipeline); pass0.setBindGroup(0, g.bind(k, over)); }, sprites = (name, buf, off) => { use(name); pass0.drawIndirect(buf, off); };
+    use('post.taa', { src: R.hdr, srcT: R.tDepth, hist: R.histB }); pass0.draw(3);
+    sprites('spray.drops', R.DA.buf, 0); sprites('spray.spill', R.DA.buf, 16); if (this.fluid.cfg.foam && this.opt.foam > 0) sprites('spray.draw', R.DA.buf, 32); pass0.end();
     g.compute(enc, 'post', p => {
       const D = i => g.mipView(R.bloomD, i), Um = i => g.mipView(R.bloomU, i), s = i => [d8(R.bloomD.size[0] >> i) || 1, d8(R.bloomD.size[1] >> i) || 1];
       for (let i = 0; i < this.nb; i++) p.run('post.down', ...s(i), 1, { src: i ? D(i - 1) : R.full, out: D(i) });

@@ -1,6 +1,6 @@
 import { GPU } from './gpu.js'; import { Fluid, QUALITY } from './fluid.js'; import { Renderer, narrow } from './renderer.js'; import { SCENES } from './scenes.js'; import { buildUI, bindInput } from './ui.js'; import { Sound } from './sound.js'; import { pick, watcher } from './quality.js'; import { measure } from './speed.js';
 const Q = new URLSearchParams(location.search), app = window.app = { paused: false, timeScale: 1, quality: 'high', clock: { frames: 0, script: 0, longest: 0 } };
-const VERSION = '202612222320'; // set on every upload, the same as in version.txt
+const VERSION = '202612230132'; // set on every upload, the same as in version.txt
 const canvas = document.getElementById('view'), msg = document.getElementById('msg'), fail = t => { document.body.append(msg); msg.textContent = t; };
 /** A driver hiccup can take the graphics device away. Everything on it is gone then, so start over: at most twice a minute, and never in tests. */
 const retry = () => {
@@ -63,10 +63,10 @@ function loop(t) {
   const c = app.clock, t0 = performance.now(); app.tick(Math.max(sm, 1 / 400) * app.timeScale); c.script += performance.now() - t0; c.frames++; c.longest = Math.max(c.longest, dt * 1000); pace.inflight++; app.gpu.device.queue.onSubmittedWorkDone().finally(() => pace.inflight--); if (--pace.wait <= 0) adapt();
 }
 function adapt() {
-  const r = app.renderer, o = r.opt, T = app.gpu.prof.times, all = Object.values(T).reduce((a, b) => a + b, 0), px = (T.trace ?? 0) + (T.spray ?? 0); pace.wait = 8; if (!px) return;
+  const r = app.renderer, o = r.opt, T = app.gpu.prof.times, all = Object.values(T).reduce((a, b) => a + b, 0), px = T.trace ?? 0; pace.wait = 8; if (!px) return;
   
-  // When physics alone misses the target, blurring the picture would not save it: tracing always keeps a fair share.
-  const budget = pace.budget = Math.max(pace.every * 1000 / pace.hz * 0.85, (all - px) / 0.72), want = Math.min(o.maxScale, Math.max(o.minScale, o.scale * Math.sqrt(Math.max(0.05, (budget - all + px) / px)))), k = want / o.scale;
+  // When physics alone misses the target, blurring the picture would not save it: tracing always keeps a fair share. Drops belong to the picture here, but only the rays get cheaper with fewer pixels.
+  const budget = pace.budget = Math.max(pace.every * 1000 / pace.hz * 0.85, (all - px - (T.spray ?? 0)) / 0.705), want = Math.min(o.maxScale, Math.max(o.minScale, o.scale * Math.sqrt(Math.max(0.05, (budget - all + px) / px)))), k = want / o.scale;
   if (k < 0.96 || k > 1.05 || (k > 1.001 && want === o.maxScale)) { r.setScale(o.scale + Math.max(-0.12, Math.min(0.05, want - o.scale))); pace.wait = 24; }
 }
 /** A turned phone also changes how far away the camera has to stand (see narrow). */

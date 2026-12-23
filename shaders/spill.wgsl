@@ -3,11 +3,13 @@
 // run down the glass or land, where they feed a thin film that spreads, fills hollows and joints, and slowly dries.
 const MARGIN = 0.18; const GY = -0.32; /* bottom of the drop cloud map */ const REACH = 2.6;
 fn ext() -> vec2f { return Nf.xz * P.h + 2.0 * REACH; }
-// OH: 1 landed so far, 2 drops to move this frame, 4..7 draw arguments (5 = drops in flight). The list is rebuilt
-// packed every frame, so new drops never overwrite old ones.
+// OH: 1 landed so far, 2 drops to move in this step, 5 drops in flight, 8 water at the rim (fluid.g2p), 12..15 draw arguments
+// (outer.hide), from 16 on for the sound. The list is rebuilt packed every step, so new drops never overwrite old ones.
 //#kernel begin
-//#use P:u OH:rw
-@compute @workgroup_size(1) fn main() { OH[2] = min(OH[5], u32(MAXO)); OH[4] = 3u * SHOWN; OH[5] = 0u; OH[6] = 0u; OH[7] = 0u; OH[8] = 0u; if (P.h < 0.0) { OH[1] = u32(ext().x); } }
+//#use P:u OH:rw outArgs:rw
+@compute @workgroup_size(1) fn main() {
+  let n = min(OH[5], u32(MAXO)); outArgs[0] = (n + 255u) / 256u; outArgs[1] = 1u; outArgs[2] = 1u; OH[2] = n; OH[5] = 0u; OH[8] = 0u; if (P.h < 0.0) { OH[1] = u32(ext().x); }
+}
 //#kernel move
 //#use P:u CT:a pos:rw vel:rw aff:rw outP:r outP2:rw OH:a phiTex:t foamTex:t smp:s
 //#if FLOOR
@@ -22,8 +24,10 @@ fn deposit(xz: vec2f) { // one particle lands as five uneven drops
 //#else
 fn deposit(xz: vec2f) {} // phones show a dry floor
 //#endif
-@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= atomicLoad(&OH[2])) { return; } let q = outP[i * 2u]; if (q.w <= 0.0) { return; }
+var<private> P1: vec4f; var<private> V1: vec4f; // the drop after this step
+/// Moves drop i. False if it is gone: on the ground, or back in the tank.
+fn moved(i: u32) -> bool {
+  let q = outP[i * 2u]; if (q.w <= 0.0) { return false; }
   var id = q.w; if (id < 2.0) { let air = 1.0 - (1.0 - 0.7 * smoothstep(2.0, 6.5, length(outP[i * 2u + 1u].xyz))) * exp(-2.0 * textureSampleLevel(foamTex, smp, (q.xyz / P.h - vec3f(0.0, 3.0, 0.0)) / Nf, 0.0).x); id = 2.0 + floor(air * 15.0) + fract(id); } // takes its air bubbles along, and pulls in more the faster it is thrown: whole part 2..17
   let dt = P.dt; let L = Nf * P.h; let G = P.rim * P.h; /* top of the glass */ let p0 = q.xyz; let ov = outP[i * 2u + 1u]; let big = ov.w > 0.5; var sz = ov.w;
   seed = hash(i * 13u + P.frame * 2654435761u); var v0 = ov.xyz; if (sz > 1.97) { sz = 1.95; let a = rnd3() + rnd3() - 1.0; v0 += a * vec3f(1.0, 0.6, 1.0) * (0.05 + 0.035 * length(v0)); } // jets fan out as they break up
@@ -37,10 +41,10 @@ fn deposit(xz: vec2f) {} // phones show a dry floor
   let in0 = all(p0.xz > vec2f(0.0)) && all(p0.xz < L.xz); if (in0 && p.y < G) { p = vec3f(clamp(p.x, 0.004, L.x - 0.004), p.y, clamp(p.z, 0.004, L.z - 0.004)); }
   if (all(p.xz > vec2f(0.0)) && all(p.xz < L.xz) && (in0 || p.y >= G)) {
     if (p.y < top) { // back into the tank
-      if (!big) { return; }
+      if (!big) { return false; }
       p = clamp(p, vec3f(0.004), L - 0.004);
       if (G < L.y - P.h || textureSampleLevel(phiTex, smp, vec3f(p.x, top, p.z) / L, 0.0).x > -0.5) {
-        let j = atomicAdd(&CT[0], 1u); if (j < u32(MAXP)) { pos[j] = placed(p / P.h, u32(fract(q.w) * 64.0)); vel[j] = kept(vec4f(v, 0.0), 0x1000u); aff[j] = vec4u(0u); } return;
+        let j = atomicAdd(&CT[0], 1u); if (j < u32(MAXP)) { pos[j] = placed(p / P.h, u32(fract(q.w) * 64.0)); vel[j] = kept(vec4f(v, 0.0), 0x1000u); aff[j] = vec4u(0u); } else { atomicMin(&CT[0], u32(MAXP)); } return false;
       }
       // brimful: run over the nearest edge
       let d = vec4f(p.x, L.x - p.x, p.z, L.z - p.z); let m = min(min(d.x, d.y), min(d.z, d.w)); let s = 0.25 + 0.3 * rnd(); p.y = L.y + 0.004; v = vec3f(0.0);
@@ -58,28 +62,73 @@ fn deposit(xz: vec2f) {} // phones show a dry floor
   }
   if (p.y < fy + 0.002) {
     let sp = -v.y; if (big) { if (P.gy > -0.4) { deposit(p.xz); } atomicAdd(&OH[1], 1u); }
-    if (!big || sp < 1.0 || rnd() > 0.6) { return; }
+    if (!big || sp < 1.0 || rnd() > 0.6) { return false; }
     let a = rnd() * 2.0 * PI; let o = sp * mix(0.05, 0.35, rnd()); v = vec3f(v.x * 0.25 + cos(a) * o, sp * mix(0.1, 0.36, rnd()), v.z * 0.25 + sin(a) * o); sz = 0.12 + 0.3 * rnd(); p.y = fy + 0.004; // small splash
   }
-  let j = atomicAdd(&OH[5], 1u); outP2[j * 2u] = vec4f(p, id); outP2[j * 2u + 1u] = vec4f(v, sz);
+  P1 = vec4f(p, id); V1 = vec4f(v, sz); return true;
+}
+var<workgroup> left: array<atomic<u32>, 8>; // which drops of this group fly on, one bit each
+var<workgroup> to: u32;
+// Packed again, in the same order. A group takes its places all at once: one counter that every drop adds to by itself would hold them all up.
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
+  if (l == 0u) { to = atomicLoad(&OH[2]); } let on = g.x < workgroupUniformLoad(&to) && moved(g.x); let w = l >> 5u; if (on) { atomicOr(&left[w], 1u << (l & 31u)); } workgroupBarrier();
+  var n = countOneBits(atomicLoad(&left[w]) & ((1u << (l & 31u)) - 1u)); for (var k = 0u; k < 8u; k++) { if (k < w || l == 0u) { n += countOneBits(atomicLoad(&left[k])); } }
+  if (l == 0u) { to = atomicAdd(&OH[5], n); } workgroupBarrier(); if (!on) { return; }
+  let j = to + select(n, 0u, l == 0u); outP2[j * 2u] = P1; outP2[j * 2u + 1u] = V1;
 }
 //#kernel end
 //#use P:u CT:rw args:rw
-@compute @workgroup_size(1) fn main() { CT[0] = min(CT[0], u32(MAXP)); args[0] = (CT[0] + 255u) / 256u; if (P.h < 0.0) { args[0] = u32(ext().x); } }
+// Only while the script does not know yet how many parcels there can be (fluid.js, sizes).
+@compute @workgroup_size(1) fn main() { args[0] = (CT[0] + 255u) / 256u; if (P.h < 0.0) { args[0] = u32(ext().x); } }
+//#kernel sweep
+//#use P:u OH:r outArgs:rw cloudF:rw cloudA:rw:u32 cloudV:rw
+// Empties the cells of the cloud that got anything in the run before, in blocks of 8x8x4. cloudF: 1 = drops nearby in this run, 2 = in the one before.
+// Also counts the groups for the drops in flight.
+var<workgroup> was: u32;
+@compute @workgroup_size(64) fn main(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
+  let b = w.x + 12u * (w.y + 8u * w.z);
+  if (l == 0u) { let f = cloudF[b] & 1u; was = f; cloudF[b] = f << 1u; if (b == 0u) { outArgs[0] = (min(OH[5], u32(MAXO)) + 255u) / 256u; outArgs[1] = 1u; outArgs[2] = 1u; } if (P.h < 0.0) { cloudF[b] = u32(ext().x); } }
+  if (workgroupUniformLoad(&was) == 0u) { return; }
+  for (var k = l; k < 256u; k += 64u) { let c = w * vec3u(8u, 8u, 4u) + vec3u(k & 7u, (k >> 3u) & 7u, k >> 6u); let i = c.x + 96u * (c.y + 64u * c.z); cloudA[i] = 0u; cloudV[4u * i] = 0; cloudV[4u * i + 1u] = 0; cloudV[4u * i + 2u] = 0; cloudV[4u * i + 3u] = 0; }
+}
 //#kernel cloud
-//#use P:u outP:r OH:r cloudA:a cloudV:a
-// Coarse density of the drops in flight, so that dense jets shade themselves. 96x64x64 cells of about 8 cm.
-// cloudV: momentum, and in the last entry the number of drops (upper half) and their air (lower half).
+//#include brick.wgsl
+//#if FLOOR
+//#include pane.wgsl
+//#use P:u outP:rw OH:r cloudA:a cloudV:a cloudF:rw QC:a gDrop:rw GN:a
+/// Small drops that fly against the outside of the glass stick there (glass.wgsl).
+fn stick(i: u32, q: vec4f, v: vec3f, z: f32) {
+  if (z > 0.5 || q.w <= 0.0 || q.y <= 0.0 || q.y >= P.rim * P.h || P.beads <= 0.0 || P.open == 0u) { return; } let L = Nf * P.h;
+  let d = vec2f(max(-q.x, q.x - L.x), max(-q.z, q.z - L.z)); let e = max(d.x, d.y); if (e < 0.0 || e > 0.006 || min(d.x, d.y) > 0.0) { return; }
+  seed = hash(i * 13u + hash(P.frame)); let r = 0.0011 + 0.0045 * z; let s = paneS(q.xyz, L); let along = vec2f(dot(v, paneT(s, L)), v.y);
+  let n = splats(length(along)); for (var k = 0; k < n; k++) { let j = atomicAdd(&GN[0], 1u) % u32(MAXG); if (gDrop[j].z > 0.0) { continue; } gDrop[j] = splat(vec2f(s + paneW(L), q.y), along, r, k); }
+  outP[i * 2u] = vec4f(q.xyz, 0.0);
+}
+//#else
+//#use P:u outP:r OH:r cloudA:a cloudV:a cloudF:rw QC:a
+fn stick(i: u32, q: vec4f, v: vec3f, z: f32) {} // phones draw no drops on the glass
+//#endif
+// One walk through all drops in flight, once per frame. The coarse density of the cloud they form, so that dense jets shade themselves: 96x64x64 cells of about
+// 8 cm; cloudV: momentum, and in the last entry the number of drops (upper half) and their air (lower half). And how many of them are water enough for a surface
+// of their own, per block (outlist.wgsl).
 @compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x; if (i >= min(OH[5], u32(MAXO))) { return; } let q = outP[i * 2u]; let S = vec3f(96.0, 64.0, 64.0); let L = Nf * P.h;
+  let i = g.x; if (i >= min(OH[5], u32(MAXO))) { return; } let q = outP[i * 2u]; let w = outP[i * 2u + 1u]; let S = vec3f(96.0, 64.0, 64.0); let L = Nf * P.h;
+  if (q.w > 0.0 && w.w >= 0.5) { let b = brick(q.xyz * 2.0 / P.h); if (b >= 0) { atomicAdd(&QC[b], 1u); } }
   let x = (q.xyz - vec3f(-1.28, GY, -1.28)) / vec3f(L.x + 2.56, 5.12, L.z + 2.56) * S - 0.5; let b = floor(x); let f = x - b;
-  let m = vec3i(round(x)); if (q.w > 0.0 && all(m >= vec3i(0)) && all(vec3f(m) < S)) { let j = (m.x + 96 * (m.y + 64 * m.z)) * 4; let v = vec3i(outP[i * 2u + 1u].xyz * 64.0); atomicAdd(&cloudV[j], v.x); atomicAdd(&cloudV[j + 1], v.y); atomicAdd(&cloudV[j + 2], v.z); atomicAdd(&cloudV[j + 3], 65536 + clamp(i32(q.w) - 2, 0, 15)); }
+  { // the blocks that its eight cells lie in. Not atomically: all who write there write the same
+    let lo = max(vec3i(b), vec3i(0)) / vec3i(8, 8, 4); let hi = min(vec3i(b) + 1, vec3i(95, 63, 63)); if (all(hi >= vec3i(0)) && all(b < S)) { let up = hi / vec3i(8, 8, 4); for (var z = lo.z; z <= up.z; z++) { for (var y = lo.y; y <= up.y; y++) { for (var x = lo.x; x <= up.x; x++) { let h = x + 12 * (y + 8 * z); let was = cloudF[h]; if ((was & 1u) == 0u) { cloudF[h] = was | 1u; } } } } }
+  }
+  let m = vec3i(round(x)); if (q.w > 0.0 && all(m >= vec3i(0)) && all(vec3f(m) < S)) { let j = (m.x + 96 * (m.y + 64 * m.z)) * 4; let v = vec3i(w.xyz * 64.0); atomicAdd(&cloudV[j], v.x); atomicAdd(&cloudV[j + 1], v.y); atomicAdd(&cloudV[j + 2], v.z); atomicAdd(&cloudV[j + 3], 65536 + clamp(i32(q.w) - 2, 0, 15)); }
   for (var k = 0u; k < 8u; k++) { let o = vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); let n = vec3i(b) + vec3i(o); if (any(n < vec3i(0)) || any(vec3f(n) >= S)) { continue; } let w = mix(1.0 - f, f, vec3f(o)); atomicAdd(&cloudA[u32(n.x + 96 * (n.y + 64 * n.z))], u32(w.x * w.y * w.z * 256.0)); }
+  stick(i, q, w.xyz, w.w);
 }
 //#kernel cloudMap
-//#use P:u cloudA:r:u32 cloudV:r cloudOut:w
+//#use P:u cloudA:r:u32 cloudV:r cloudF:r cloudOut:w
+var<workgroup> some: u32; // anything in this block or next to it, now or in the run before?
 var<workgroup> hood: array<vec2u, 600>; // the cells of this group and one more on every side
 @compute @workgroup_size(8, 8, 4) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) l: u32) {
+  if (l == 0u) { var f = 0u; for (var k = 0; k < 27; k++) { let n = clamp(vec3i(wid) + vec3i(k % 3, (k / 3) % 3, k / 9) - 1, vec3i(0), vec3i(11, 7, 15)); f |= cloudF[n.x + 12 * (n.y + 8 * n.z)]; } some = f; }
+  if (workgroupUniformLoad(&some) == 0u) { return; }
   for (var k = l; k < 600u; k += 256u) { let n = clamp(vec3i(wid * vec3u(8u, 8u, 4u) + vec3u(k % 10u, (k / 10u) % 10u, k / 100u)) - 1, vec3i(0), vec3i(95, 63, 63)); let i = n.x + 96 * (n.y + 64 * n.z); hood[k] = vec2u(cloudA[u32(i)], bitcast<u32>(cloudV[i * 4 + 3])); } workgroupBarrier();
   var v = 0u; var air = 0; var cnt = 0; for (var k = 0; k < 27; k++) { let o = vec3i(k % 3, (k / 3) % 3, k / 9) - 1; let q = vec3i(lid) + 1 + o; let e = hood[q.x + 10 * (q.y + 10 * q.z)]; let c = bitcast<i32>(e.y); air += c & 0xffff; cnt += c >> 16u; v += e.x * u32((2 - abs(o.x)) * (2 - abs(o.y)) * (2 - abs(o.z))) / 4u; }
   if (P.h < 0.0) { v = u32(ext().x); }
@@ -102,7 +151,9 @@ var<workgroup> hood: array<vec2u, 600>; // the cells of this group and one more 
 //#kernel wet
 //#use P:u wetA:rw:u32 wetIn:t wetOut:w
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let c = vec2i(g.xy); if (c.x >= WX || c.y >= WY) { return; } let i = u32(c.x + WX * c.y); let me = textureLoad(wetIn, c, 0); var f = me.r + f32(wetA[i]) / 1024.0; wetA[i] = 0u;
+  let c = vec2i(g.xy); if (c.x >= WX || c.y >= WY) { return; }
+  if (P.ground > 2.5) { let q = (vec2f(c) + 0.5) / vec2f(f32(WX), f32(WY)) * ext() - REACH; let e = MARGIN + 0.1; if (any(q < vec2f(-e)) || any(q > Nf.xz * P.h + e)) { return; } } // on black nobody sees the ground, only the top of the plinth, and that lies too high for water to come back up
+  let i = u32(c.x + WX * c.y); let me = textureLoad(wetIn, c, 0); var f = me.r + f32(wetA[i]) / 1024.0; wetA[i] = 0u;
   for (var k = 0; k < 4; k++) {
     let n = c + array<vec2i, 4>(vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1))[k]; if (any(n < vec2i(0)) || n.x >= WX || n.y >= WY) { continue; }
     let o = textureLoad(wetIn, n, 0); let dh = o.r + o.b - me.r - me.b; let up = select(me.r, o.r, dh > 0.0); // films under a quarter millimetre stay put
