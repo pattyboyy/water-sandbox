@@ -96,7 +96,7 @@ fn cloudD(p: vec3f, hi: bool) -> f32 {
 }
 //#kernel irradiance
 //#use K:u skyTex:t smp:s light:rw
-// light[0] sun irradiance at ground, light[1..9] order-2 SH of the sky irradiance
+// light[0] sun irradiance at ground, light[1..9] order-2 SH of the sky irradiance, light[10] sky irradiance on level ground
 @compute @workgroup_size(1) fn main() {
   var sh = array<vec3f, 9>(); var W = 0.0;
   for (var y = 0; y < 32; y++) { for (var x = 0; x < 64; x++) {
@@ -110,6 +110,7 @@ fn cloudD(p: vec3f, hi: bool) -> f32 {
   let s0 = transmit(vec3f(0.0, RE + 60.0, 0.0), K.sun.xyz) * K.sunI; light[0] = vec4f(mix(s0, vec3f(0.97, 1.0, 0.93) * dot(s0, vec3f(0.2126, 0.7152, 0.0722)), K.neutral), 0.0); if (K.lamp.w > 0.0) { light[0] = vec4f(K.lamp.rgb, 0.0); } // among green leaves a warm sun turns white water pink
   let A = array<f32, 9>(PI, 2.0944, 2.0944, 2.0944, 0.7854, 0.7854, 0.7854, 0.7854, 0.7854);
   for (var i = 0; i < 9; i++) { light[i + 1] = vec4f(sh[i] * 4.0 * PI / W * A[i], 0.0); }
+  light[10] = vec4f(max(vec3f(0.0), light[1].rgb * 0.282095 + 0.488603 * light[2].rgb - 0.315392 * light[7].rgb - 0.546274 * light[9].rgb), 0.0); // shIrr() of straight up
 }
 //#kernel mip
 //#use K:u src:t out:w smp:s

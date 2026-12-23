@@ -1,6 +1,6 @@
 import { GPU } from './gpu.js'; import { Fluid, QUALITY } from './fluid.js'; import { Renderer, narrow } from './renderer.js'; import { SCENES } from './scenes.js'; import { buildUI, bindInput } from './ui.js'; import { Sound } from './sound.js'; import { pick, watcher } from './quality.js'; import { measure } from './speed.js';
 const Q = new URLSearchParams(location.search), app = window.app = { paused: false, timeScale: 1, quality: 'high', clock: { frames: 0, script: 0, longest: 0 } };
-const VERSION = '202612222047'; // set on every upload, the same as in version.txt
+const VERSION = '202612222320'; // set on every upload, the same as in version.txt
 const canvas = document.getElementById('view'), msg = document.getElementById('msg'), fail = t => { document.body.append(msg); msg.textContent = t; };
 /** A driver hiccup can take the graphics device away. Everything on it is gone then, so start over: at most twice a minute, and never in tests. */
 const retry = () => {
@@ -57,7 +57,7 @@ const pace = app.pace = { target: 60, hz: 60, every: 1, inflight: 0, gaps: [], n
 let last = 0, lastRaf = 0, sm = 1 / 60;
 function loop(t) {
   if (app.gpu.lost) return; requestAnimationFrame(loop); const gap = t - lastRaf; lastRaf = t;
-  if (gap > 1 && gap < 60 && pace.gaps.push(gap) >= 60) { pace.gaps.sort((a, b) => a - b); const one = pace.gaps.filter(g => g < pace.gaps[6] * 1.5); pace.hz = Math.min(500, 1000 * one.length / one.reduce((a, b) => a + b, 0)); pace.gaps.length = 0; pace.every = Math.max(1, Math.round(pace.hz / pace.target)); }
+  if (gap > 1 && gap < 60 && pace.gaps.push(gap) >= 60) { pace.gaps.sort((a, b) => a - b); const one = pace.gaps.filter(g => g < pace.gaps[6] * 1.5); pace.hz = Math.min(500, 1000 * one.length / one.reduce((a, b) => a + b, 0)); pace.gaps.length = 0; const e = pace.hz / pace.target; if (Math.abs(e - pace.every) > 0.58) pace.every = Math.max(1, Math.round(e)); } // not back and forth where the estimate lies near a half (90 and 150 Hz)
   if (++pace.n < pace.every || pace.inflight >= 2) return; pace.n = 0;
   const dt = Math.min(0.1, (t - last) / 1000 || 1 / 60); last = t; sm += (Math.min(dt, app.fluid.small ? 1 / 30 : 1 / 40) - sm) * 0.12; app.fps = 1 / (1 / (app.fps || 60) * 0.95 + dt * 0.05); // physics follows a smoothed clock; the step is capped so slow frames cannot explode
   const c = app.clock, t0 = performance.now(); app.tick(Math.max(sm, 1 / 400) * app.timeScale); c.script += performance.now() - t0; c.frames++; c.longest = Math.max(c.longest, dt * 1000); pace.inflight++; app.gpu.device.queue.onSubmittedWorkDone().finally(() => pace.inflight--); if (--pace.wait <= 0) adapt();

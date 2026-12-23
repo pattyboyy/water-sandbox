@@ -41,23 +41,28 @@ fn roomLit(p: vec3f, rd: vec3f, n: vec3f, fw: f32, spec: bool) -> vec3f {
   var c = m.emit + m.alb / PI * E; if (spec && m.refl > 0.0) { let F = (m.f0 + (1.0 - m.f0) * pow(1.0 - clamp(-dot(rd, nw), 0.0, 1.0), 5.0) * (1.0 - m.rough * 0.8)) * m.refl; c = c * (1.0 - F) + F * skyP(p, reflect(rd, nw), 1.0 + m.rough * 6.0); } return c;
 }
 
+// What a ray needs only later waits here, in memory that its group of 64 shares, and not in registers: the fewer of those a ray takes, the more rays the card keeps
+// on the way at once (at 168 three groups fit into a unit, at 128 four). 0 to 2: the path that goes on after a reflection (place, distance; direction, 1 = in water + 2 = the last;
+// how much of it is seen). 3: light gathered; edge of the pool (below). 4, 5: normals of what was hit, or the drop on the glass; then T and distance while a surface is worked out. 6: distance of the first thing seen, what is
+// behind it (below), glint and lamps of the water that was hit last. 7: direction above a film, 1 = there is one.
+var<workgroup> lot: array<array<vec4f, 64>, 8>; var<private> me: u32; /* its place, once more: were it the same number, the compiler would keep everything in registers after all */ var<private> mine: u32;
+fn add(c: vec3f) { lot[3][me] += vec4f(c, 0.0); }
 // ---- sunlight: photon maps inside and around the tank, plain visibility elsewhere ------------
 /// Light map lookup for places that only few photons reach: spreads single photons out instead of showing them as specks.
 fn calm(tex: texture_2d<f32>, uv: vec2f, e: vec3f) -> vec3f {
   let r = 10.0 / vec2f(textureDimensions(tex)); let j = rnd() * 6.283; var s = e; for (var i = 0; i < 16; i++) { let a = f32(i) * 2.39996 + j; s += textureSampleLevel(tex, smp, uv + vec2f(cos(a), sin(a)) * r * sqrt((f32(i) + 0.8) / 16.0), 0.0).rgb; } s /= 17.0; return mix(s, e, smoothstep(0.30, 0.90, max(s.r, max(s.g, s.b))));
 }
-/// Whether an object in the air sees the sun: 1 or 0, -1 where water is in the way and the light map has to answer. The map has cells of
+/// Whether an object in the air sees the sun: 1 or 0, -1 where water is in the way and the light map has to answer, or where nobody asked. The map has cells of
 /// 7 mm, too coarse for the rim of an object, where light only grazes it. Called in one place only, radiance(): compilers copy it to every
 /// place that calls it, and the first start would take a third longer. sunIrr() reads the answer for that point.
-var<private> seenP: vec3f; var<private> seenS: f32;
+var<private> seenS: f32;
 fn seesSun(p: vec3f, n: vec3f) {
-  seenP = p; seenS = -1.0; let c = 2.0 / V.h; var up = 0.002; if (all(p > vec3f(0.0)) && all(p < V.L.xyz) && phiAt((p + n * 0.3 * V.h) * c) < 0.3) { up = 1.1 * V.h; if (phiAt((p + n * up) * c) < 0.3) { return; } } // a mere film does not count
+  let c = 2.0 / V.h; var up = 0.002; if (all(p > vec3f(0.0)) && all(p < V.L.xyz) && phiAt((p + n * 0.3 * V.h) * c) < 0.3) { up = 1.1 * V.h; if (phiAt((p + n * up) * c) < 0.3) { return; } } // a mere film does not count
   let d = normalize(V.sun.xyz + (vec3f(rnd(), rnd(), rnd()) - 0.5) * 0.012); let q = p + n * up; let o = hitOpaque(q, d, 8.0); if (o.id != NONE) { seenS = 0.0; } else if (hitWater(q, d, 8.0, false, 60).kind == 0) { seenS = 1.0; }
 }
-var<private> spread: f32 = 0.0; // how far apart neighbouring pixels land on the floor, seen through the edge of the pool on the glass (m)
 fn sunIrr(p: vec3f, n: vec3f, id: i32) -> vec3f {
   let ndl = dot(n, V.sun.xyz); let L = V.L.xyz; let m = V.margin;
-  if (id == FLOOR || (id == PLINTH && n.y > 0.5)) { var f = floorMap(p.xz); if (spread > 0.01) { for (var i = 1; i < 12; i++) { let a = f32(i) * 2.4; f += floorMap(p.xz + vec2f(cos(a), sin(a)) * sqrt(f32(i) / 12.0) * spread); } f /= 12.0; } if (IN_ROOM && id == PLINTH) { return min(f, vec3f(1.2)); } return f; }
+  if (id == FLOOR || (id == PLINTH && n.y > 0.5)) { var f = floorMap(p.xz); let spread = lot[3][mine].w; /* how far apart neighbouring pixels land on the floor, seen through the edge of the pool on the glass (m) */ if (spread > 0.01) { for (var i = 1; i < 12; i++) { let a = f32(i) * 2.4; f += floorMap(p.xz + vec2f(cos(a), sin(a)) * sqrt(f32(i) / 12.0) * spread); } f /= 12.0; } if (IN_ROOM && id == PLINTH) { return min(f, vec3f(1.2)); } return f; }
   let q = p + n * 0.004;
   if (id == GROUND) {
     let c = L.xz * 0.5; let guv = (p.xz - c) / V.gext * 0.5 + 0.5; var e = vec3f(0.0);
@@ -72,7 +77,7 @@ fn sunIrr(p: vec3f, n: vec3f, id: i32) -> vec3f {
   }
   if (ndl <= 0.0) { return vec3f(0.0); }
   if (id == PLINTH || id == FRAME) { return vec3f(ndl); }
-  if (id >= BODY && all(p == seenP)) { let s = seenS; if (s == 0.0) { return vec3f(0.0); } if (s > 0.0) { var l = 1.0; if (IN_ROOM) { l = beam(q) * rLight(0, q - rPrim[0].xyz, vec3f(0.0, 1.0, 0.0), vec3f(0.0, 1.0, 0.0)).a; } else if (IN_WOOD) { l = woodSun(q, 2.5); } return vec3f(ndl * l); } }
+  if (id >= BODY) { let s = seenS; if (s == 0.0) { return vec3f(0.0); } if (s > 0.0) { var l = 1.0; if (IN_ROOM) { l = beam(q) * rLight(0, q - rPrim[0].xyz, vec3f(0.0, 1.0, 0.0), vec3f(0.0, 1.0, 0.0)).a; } else if (IN_WOOD) { l = woodSun(q, 2.5); } return vec3f(ndl * l); } }
   let d = p - L * 0.5; let e = textureSampleLevel(cauLight, smp, vec2f(dot(d, V.su.xyz), dot(d, V.sv.xyz)) / V.lext * 0.5 + 0.5, 0.0);
   let depth = e.a / max(e.g, 1e-4); return e.rgb * ndl * smoothstep(0.22, 0.08, abs(depth - dot(d, V.sun.xyz)));
 }
@@ -176,12 +181,14 @@ fn waterOver(p: vec3f, n: vec3f) -> f32 {
   let d = normalize(n + vec3f(0.0, 0.9, 0.0)); let c = 2.0 / V.h; let a = smoothstep(vec4f(0.6), vec4f(-0.6), vec4f(phiAt((p + d * 0.015) * c), phiAt((p + d * 0.045) * c), phiAt((p + d * 0.09) * c), phiAt((p + d * 0.18) * c)));
   return a.x * (0.02 + a.y * (0.03 + a.z * (0.06 + a.w * max(V.waterY - 0.11, 0.0))));
 }
+/// Skylight that gets past the bubbles and drops above p. They are added up in columns beforehand (surface.above).
+fn past(p: vec3f) -> f32 { let a = textureSampleLevel(aboveTex, smp, p / V.L.xyz, 0.0).xy; return exp(-0.6 * (a.x * V.foamK * V.h * 0.5 * 0.45 + a.y * 0.8)); }
 fn diffuse(m: Mat, h: Hit, p: vec3f, inside: bool) -> vec3f {
   var E = sunIrr(p, m.n, h.id) * light[0].rgb; var A = shIrr(m.n) * ao(p, h.n);
   if (IN_ROOM && h.id == GROUND) { A = rLight(0, p - rPrim[0].xyz, vec3f(0.0, 1.0, 0.0), m.n).rgb; }
   else if (h.id == GROUND) { // contact shadow of the plinth in the sky light
     let c = V.L.xz * 0.5; let d = length(max(abs(p.xz - c) - c - V.margin, vec2f(0.0))); A *= 1.0 - 0.55 * exp(-d * 3.2); }
-  if (inside) { over = V.waterY; if (h.id >= BODY || h.id == SOLID) { over = waterOver(p, h.n); } A *= exp(-V.absorb.rgb * over) * mix(1.0, 0.8, min(over * 10.0, 1.0)) * underFoam(p) * exp(-0.6 * foamDepth(p, vec3f(0.0, 1.0, 0.0), V.L.y, 4.0)); }
+  if (inside) { over = V.waterY; if (h.id >= BODY || h.id == SOLID) { over = waterOver(p, h.n); } A *= exp(-V.absorb.rgb * over) * mix(1.0, 0.8, min(over * 10.0, 1.0)); let c = V.L.xz * 0.5; if (all(abs(p.xz - c) < c + 0.001)) { A *= underFoam(p) * past(p); } } // not in a puddle beside the tank
   if (IN_BLACK && (h.id >= BODY || h.id == SOLID)) { A += poolGlow(p, m.n) * select(1.0, smoothstep(-0.08, 0.08, p.y - V.waterY), inside); } // also behind the thin water that runs over it
   return m.alb / PI * (E + A);
 }
@@ -204,7 +211,7 @@ fn climb(p: vec3f, n: vec3f, fw: f32) -> vec3f {
 /// photon map, projected back along the refracted sun direction.
 fn medium(ro: vec3f, rd: vec3f, t: f32, T: ptr<function, vec3f>) -> vec3f {
   let sg = V.absorb.rgb + V.scat.rgb; var S = vec3f(0.0); let n = 7; let dt = min(t, 5.0 / min(sg.x, min(sg.y, sg.z))) / f32(n); let mu = dot(rd, V.sun.xyz); let g = 0.72; // murky water: only the first stretch counts
-  let ph = mix(1.0, (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu, 1.5), 0.65) / (4.0 * PI); let amb = shIrr(vec3f(0.0, 1.0, 0.0)) / PI * 0.42; let j = rnd();
+  let ph = mix(1.0, (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu, 1.5), 0.65) / (4.0 * PI); let amb = upIrr() / PI * 0.42; let j = rnd();
   let st = exp(-sg * dt); let ga = V.scat.rgb * (1.0 - st) / sg; var tr = vec3f(1.0);
   for (var i = 0; i < n; i++) {
     let x = ro + rd * ((f32(i) + j) * dt);
@@ -214,32 +221,33 @@ fn medium(ro: vec3f, rd: vec3f, t: f32, T: ptr<function, vec3f>) -> vec3f {
 }
 /// Whitewater as a dense, bright scattering volume: air-side spray and foam, water-side bubbles.
 fn foamMarch(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, first: bool, T: ptr<function, vec3f>) -> vec3f {
-  let b = boxHit(ro, rd, vec3f(0.0), V.L.xyz); let sc = 2.0 / V.h; var t = max(b.x, 0.0) * sc; let te = min(b.y, tmax) * sc; if (t >= te) { return vec3f(0.0); }
-  let o = ro * sc; let inv = 1.0 / rd; var S = vec3f(0.0); var tr = 1.0; let amb = shIrr(vec3f(0.0, 1.0, 0.0)) * 0.72; let stp = select(2.6, 0.9, first); t += rnd() * stp; let k = V.foamK * V.h * 0.5 * select(1.0, 0.95, inside); let L = V.sun.xyz; let sunC = mix(light[0].rgb, vec3f(dot(light[0].rgb, vec3f(0.2126, 0.7152, 0.0722))), 0.55);
-  let mu = dot(rd, L); let ph = 0.62 + 0.9 * pow(max(mu, 0.0), 5.0); let sg = V.absorb.rgb + V.scat.rgb; let t0 = max(b.x, 0.0) * sc;
-  let kd = select(12u, 16u, first); // the direct view sees the haze only where there are very many drops
+  let b = boxHit(ro, rd, vec3f(0.0), V.L.xyz); let sc = 2.0 / V.h; let t0 = max(b.x, 0.0) * sc; var t = t0; let te = min(b.y, tmax) * sc; if (t >= te) { return vec3f(0.0); }
+  let o = ro * sc; let inv = 1.0 / rd; let L = V.sun.xyz; let stp = select(2.6, 0.9, first); t += rnd() * stp; var tr = 1.0; let kd = select(12u, 16u, first); // the direct view sees the haze only where there are very many drops
+  var Q = vec4f(0.0); // In the water: the light gathered. In the air the light has the same colour everywhere, so only shares are added up: of sun and sky on foam, of sky and sun on drops
   for (var i = 0; i < 190 && t < te; i++) {
-    let q = o + rd * t; let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let bw = bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))]; let df = i32((bw >> 8u) & 15u); let dm = select(i32((bw >> kd) & 15u), 15, inside); let d = min(df, dm);
+    let q = o + rd * t; let r0 = foamAt(q); /* together with the mark of the brick, for waiting twice takes longer */ let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let bw = bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))]; let df = i32((bw >> 8u) & 15u); let dm = select(i32((bw >> kd) & 15u), 15, inside); let d = min(df, dm);
     if (d > 0) { let m = max((vec3f(bc - (d - 1)) * 8.0 - q) * inv, (vec3f(bc + d) * 8.0 - q) * inv); t += max(min(m.x, min(m.y, m.z)), 0.0) + rnd() * stp; continue; }
     if (dm == 0) { // drops are sprites in the direct view, over a thin haze of the finest ones. Behind other water they are a cloud with as much cover as the sprites have
       var m = mistAt(q); if (first) { m *= 0.07 * smoothstep(0.0, 14.0, FN.y - q.y); } else if (m > 2e-4) { m *= 0.10 + 0.65 * smoothstep(0.35, 0.8, nz(vec2f(q.x + q.z, q.y * 0.35) * 0.021, 0.0).g); }
-      if (m > 2e-4) {
-        let ts = (mistAt(q + L * 4.0) * 6.0 + mistAt(q + L * 12.0) * 10.0 + mistAt(q + L * 28.0) * 18.0) * 0.8; let a = 1.0 - exp(-m * stp); let sun = light[0].rgb; let up = amb / 0.72;
-        S += tr * a * (up / PI * 0.45 + sun * V.sun.y * 0.05 + sun * exp(-ts) * (0.0406 / pow(1.49 - 1.4 * mu, 1.5) + 0.07)); tr *= 1.0 - a; }
+      if (m > 2e-4) { let ts = (mistAt(q + L * 4.0) * 6.0 + mistAt(q + L * 12.0) * 10.0 + mistAt(q + L * 28.0) * 18.0) * 0.8; let a = tr * (1.0 - exp(-m * stp)); Q.z += a; Q.w += a * exp(-ts); tr -= a; }
     }
-    if (df > 0) { t += stp; continue; } var r = foamAt(q);
+    if (df > 0) { t += stp; continue; } var r = r0;
     if (r > 0.02) {
-      let nn = nz(q.xz * 0.013 + q.y * 0.0071, 1.0); r = max(r - 0.55 * (nn.g + nn.r * 0.6 - 0.42) * smoothstep(3.0, 0.2, r), 0.0); if (inside) { let m2 = nz(q.xz * 0.031 - q.y * 0.017, 0.0); r *= mix(0.25 + 1.5 * smoothstep(0.3, 0.75, m2.g * 0.6 + nn.g * 0.4), 1.0, smoothstep(0.3, 1.5, r)); }
-      let a = 1.0 - exp(-r * k * stp); let sd = (foamAt(q + L * 1.5) * 2.0 + foamAt(q + L * 4.5) * 4.0 + foamAt(q + L * 10.0) * 7.0) * k * 0.55;
-      var E = sunC * (exp(-sd) * 0.75 + 0.25 * exp(-sd * 0.25)) * ph; var A = amb;
-      if (inside) { let x = q / sc; let sk = skyIn(x) * underFoam(x); E *= sunIn(x) * 0.75 + 0.2 * sk; A *= 0.6 * sk; let w = exp(-sg * (t - t0) / sc); let far = exp(-1.2 * sqrt(V.absorb.rgb / (V.absorb.rgb + V.scat.rgb + 0.15 * r * k * sc))); /* light wanders between the bubbles before it gets out, the farther the fewer they are, and the water tints it (diffuse reflectance) */ S += w * tr * a * 0.94 / PI * (E + A) * far * foamTint(); }
-      else { S += tr * a * 0.94 / PI * foamTint() * (E + A); }
-      tr *= 1.0 - a; if (tr < 0.02) { break; }
+      let nn = nz(q.xz * 0.013 + q.y * 0.0071, 1.0); r = max(r - 0.55 * (nn.g + nn.r * 0.6 - 0.42) * smoothstep(3.0, 0.2, r), 0.0); if (r <= 0.0) { t += stp; continue; } if (inside) { let m2 = nz(q.xz * 0.031 - q.y * 0.017, 0.0); r *= mix(0.25 + 1.5 * smoothstep(0.3, 0.75, m2.g * 0.6 + nn.g * 0.4), 1.0, smoothstep(0.3, 1.5, r)); }
+      let k = V.foamK * V.h * 0.5 * select(1.0, 0.95, inside); let a = tr * (1.0 - exp(-r * k * stp)); let sd = (foamAt(q + L * 1.5) * 2.0 + foamAt(q + L * 4.5) * 4.0 + foamAt(q + L * 10.0) * 7.0) * k * 0.55; let e = exp(-sd) * 0.75 + 0.25 * exp(-sd * 0.25);
+      if (inside) { let x = q / sc; let sk = skyIn(x) * underFoam(x); let E = foamSun(rd) * e * (sunIn(x) * 0.75 + 0.2 * sk); let A = upIrr() * 0.72 * 0.6 * sk; let w = exp(-(V.absorb.rgb + V.scat.rgb) * (t - t0) / sc);
+        let far = exp(-1.2 * sqrt(V.absorb.rgb / (V.absorb.rgb + V.scat.rgb + 0.15 * r * k * sc))); /* light wanders between the bubbles before it gets out, the farther the fewer they are, and the water tints it (diffuse reflectance) */ Q += vec4f(w * a * (E + A) * far, 0.0); }
+      else { Q.x += a * e; Q.y += a; }
+      tr -= a; if (tr < 0.02) { break; }
     }
     t += stp;
   }
+  var S = Q.xyz; if (!inside) { S = foamSun(rd) * Q.x + upIrr() * 0.72 * Q.y; } S *= 0.94 / PI * foamTint();
+  if (!inside) { let sun = light[0].rgb; S += (upIrr() / PI * 0.45 + sun * V.sun.y * 0.05) * Q.z + sun * (0.0406 / pow(1.49 - 1.4 * dot(rd, L), 1.5) + 0.07) * Q.w; }
   let R = *T * S; *T *= tr; return R;
 }
+/// Sunlight that foam throws towards the eye: whiter than the sun, and brighter when it is seen against it.
+fn foamSun(rd: vec3f) -> vec3f { let s = light[0].rgb; return mix(s, vec3f(dot(s, vec3f(0.2126, 0.7152, 0.0722))), 0.55) * (0.62 + 0.9 * pow(max(dot(rd, V.sun.xyz), 0.0), 5.0)); }
 fn wallGlass(ro: vec3f, rd: vec3f, tm: f32, T: ptr<function, vec3f>) -> vec3f { // thin panes, open top
   if (V.glass <= 0.0) { return vec3f(0.0); } let L = vec3f(V.L.x, V.rim, V.L.z); let b = boxHit(ro, rd, vec3f(0.0), L); var S = vec3f(0.0); if (b.x >= b.y) { return S; }
   for (var k = 0; k < 2; k++) {
@@ -249,25 +257,28 @@ fn wallGlass(ro: vec3f, rd: vec3f, tm: f32, T: ptr<function, vec3f>) -> vec3f { 
   }
   return S;
 }
+/// The surroundings, mirrored by the water that was hit last.
+fn mirrored(ro: vec3f, rd: vec3f) -> vec3f {
+  let g = lot[6][mine].zw; if (g.x > 2400.0) { return sky(rd, 0.0) + sunLobe(rd, g.x); } return sky(rd, 3.0) + sunLobe(rd, g.x) + strips(ro, rd) * smoothstep(2400.0, 2000.0, g.x) * g.y;
+}
 /// Cheap secondary ray in air: opaque scene, a one-bounce water approximation, sky.
 fn reflAir(ro: vec3f, rd: vec3f, fw: f32, vol: bool) -> vec3f {
   let h = hitAll(ro, rd, 1e4, false); let w = hitWater(ro, rd, h.t, false, 90); var T = vec3f(1.0); var S = vec3f(0.0); if (vol) { S = foamMarch(ro, rd, select(h.t, w.t, w.kind != 0), false, false, &T); } return S + T * reflAir1(ro, rd, fw, h, w);
 }
 fn reflAir1(ro: vec3f, rd: vec3f, fw: f32, h: Hit, w: WHit) -> vec3f {
-  if (w.kind == 1) { let F = fresnel(max(-dot(rd, w.n), 0.0), 1.0 / IOR); let r = reflect(rd, w.n); let deep = (V.scat.rgb / (V.absorb.rgb + V.scat.rgb + 0.3)) * shIrr(vec3f(0, 1, 0)) / PI + 0.3 * sky(vec3f(rd.x, abs(rd.y) * 0.5 + 0.2, rd.z), 3.0);
+  if (w.kind == 1) { let F = fresnel(max(-dot(rd, w.n), 0.0), 1.0 / IOR); let r = reflect(rd, w.n); let deep = (V.scat.rgb / (V.absorb.rgb + V.scat.rgb + 0.3)) * upIrr() / PI + 0.3 * sky(vec3f(rd.x, abs(rd.y) * 0.5 + 0.2, rd.z), 3.0);
     return mix(deep, sky(vec3f(r.x, abs(r.y), r.z), 1.0) + sunLobe(r, 1500.0), F); }
   if (h.id == NONE && AT_SEA && rd.y < -0.002) { return seaFar(ro, rd); }
-  if (h.id == NONE) { if (glint > 2400.0) { return sky(rd, 0.0) + sunLobe(rd, glint); } return sky(rd, 3.0) + sunLobe(rd, glint) + strips(ro, rd) * smoothstep(2400.0, 2000.0, glint) * lamps; }
-  let p = ro + rd * h.t; if (h.id == ROOM) { return roomLit(p, rd, h.n, fw + h.t * V.pix, false); } let m = material(h, p, rd, fw + h.t * V.pix, 2); return haze(diffuse(m, h, p, false), rd, h.t);
+  if (h.id == NONE) { return mirrored(ro, rd); }
+  let p = ro + rd * h.t; if (IN_ROOM && h.id == ROOM) { return roomLit(p, rd, h.n, fw + h.t * V.pix, false); } let m = material(h, p, rd, fw + h.t * V.pix, 2); return haze(diffuse(m, h, p, false), rd, h.t);
 }
 
 //#include beads.wgsl
 /// How many surfaces the path went through.
 var<private> turns: i32;
-var<private> lip = false; // the path went through the edge of the pool on the glass, a lens 3 mm wide that holds the whole room
-/// Second water surface along the view ray (24 bits, 0 = none): tells the temporal filter how fast the water behind the first one moves.
-/// 2 to 255 stand for a drop on the glass that runs down at (value - 2) / 200 m/s.
-var<private> behind: f32;
+// The edge of the pool on the glass is a lens 3 mm wide that holds the whole room. lot[3].w: 0 = the path did not go through it, -1 = it did, > 0 = and down into the pool (sunIrr).
+// Second water surface along the view ray, lot[6].y (24 bits, 0 = none): tells the temporal filter how fast the water behind the first one moves.
+// 2 to 255 stand for a drop on the glass that runs down at (value - 2) / 200 m/s.
 const INAIR = 0.045; // foam sits in clumps, so its mean density is far below that around a particle
 fn inFlight(p: vec3f) -> f32 { // bubble density of water outside the grid, in the units of foamAt
   let e = p.y / V.h - V.L.y / V.h; let y = select(smoothstep(-4.0, 1.0, e), 1.0, any(p.xz < vec2f(0.0)) || any(p.xz > V.L.xz)); if (y <= 0.0) { return 0.0; }
@@ -276,7 +287,7 @@ fn inFlight(p: vec3f) -> f32 { // bubble density of water outside the grid, in t
 /// Light scattered by the bubbles inside water in flight, as foamMarch does it inside the grid.
 fn bubbles(ro: vec3f, rd: vec3f, seg: f32, T: ptr<function, vec3f>) -> vec3f {
   let e = ro + rd * seg; let top = V.L.y - 4.0 * V.h; if (max(ro.y, e.y) < top && all(min(ro.xz, e.xz) > vec2f(0.0)) && all(max(ro.xz, e.xz) < V.L.xz)) { return vec3f(0.0); }
-  let L = V.sun.xyz; let sunC = mix(light[0].rgb, vec3f(dot(light[0].rgb, vec3f(0.2126, 0.7152, 0.0722))), 0.55); let amb = shIrr(vec3f(0.0, 1.0, 0.0)) * 0.72; let ph = 0.62 + 0.9 * pow(max(dot(rd, L), 0.0), 5.0); let sg = V.absorb.rgb + V.scat.rgb;
+  let L = V.sun.xyz; let sunC = mix(light[0].rgb, vec3f(dot(light[0].rgb, vec3f(0.2126, 0.7152, 0.0722))), 0.55); let amb = upIrr() * 0.72; let ph = 0.62 + 0.9 * pow(max(dot(rd, L), 0.0), 5.0); let sg = V.absorb.rgb + V.scat.rgb;
   var S = vec3f(0.0); var tr = 1.0; let dt = seg / 6.0; let j = rnd();
   for (var i = 0; i < 6; i++) { let t = (f32(i) + j) * dt; let p = ro + rd * t; let r = inFlight(p); if (r < 0.01) { continue; } let nn = nz(p.xz * 0.9 + p.y * 0.55, 1.0); let a = 1.0 - exp(-r * (0.1 + 1.8 * smoothstep(0.25, 0.75, nn.g)) * V.foamK * dt);
     let sd = (inFlight(p + L * 0.05) * 0.08 + inFlight(p + L * 0.16) * 0.14) * V.foamK * 0.55; S += exp(-sg * t) * tr * a * 0.94 / PI * (sunC * (exp(-sd) * 0.75 + 0.25 * exp(-sd * 0.25)) * ph + amb * 0.6); tr *= 1.0 - a; }
@@ -288,95 +299,100 @@ fn airy(p: vec3f, fw: f32) -> f32 {
   let c = textureSampleLevel(cloudTex, smp, (p - vec3f(-1.28, -0.32, -1.28)) / vec3f(V.L.x + 2.56, 5.12, V.L.z + 2.56), 0.0).xy; let l = max(log2(fw * 2000.0), 0.0); let m = nz(p.xy * 1.9 + p.z * 0.7, l).g * 0.6 + nz(p.zy * 4.3 + p.x, l).r * 0.4;
   return clamp(c.y * 1.9 - m * 1.8, 0.0, 0.8) * y;
 }
-/// The path while the loop follows a reflection: where it goes on, what it has gathered, and how much the reflection counts.
-struct Path { ro: vec3f, dist: f32, rd: vec3f, inside: bool, T: vec3f, last: bool, C: vec3f, W: vec3f }
-fn radiance(ro0: vec3f, rd0: vec3f, first: ptr<function, f32>) -> vec3f {
-  var ro = ro0; var rd = rd0; var T = vec3f(1.0); var C = vec3f(0.0); var inside = insideWater(ro); var dist = 0.0; *first = -1.0; let off = 0.12 * V.h;
-  var open = true; var soft = 0.0; var clear = true; var skin = false; var rdA = rd; // skin: the ray is in a film so thin and even that what lies below mirrors as it would in air, seen along rdA
-  // Reflections off the water take one extra turn of the same loop (side 1 in the air, 2 below the surface), then the path goes on from P.
+fn gathered(b: i32) -> vec3f { turns = b; return lot[3][mine].xyz; } // what the path has gathered, at its end
+fn radiance(ro0: vec3f, rd0: vec3f) -> vec3f {
+  var ro = ro0; var rd = rd0; var T = vec3f(1.0); var inside = insideWater(ro); var dist = 0.0; let off = 0.12 * V.h; lot[6][me] = vec4f(-1.0, 0.0, 2500.0, 1.0);
+  var soft = 0.0; var clear = true; // skin: the ray is in a film so thin and even that what lies below mirrors as it would in air, seen along lot[7]
+  // Reflections off the water take one extra turn of the same loop (side 1 in the air, 3 where white water counts too, 2 below the surface), then the path goes on from where it was parked.
   // With functions of their own the compiler copied scene, water, materials and light three times, and the first start took twice as long.
-  var side = 0; var vol = false; var back = false; var P: Path; var b = 0;
+  var side = 0; var b = 0;
   loop {
-    turns = b; let looking = clear; var bead = Bead(-1.0, vec3f(0.0), vec3f(0.0), false); if (!inside && b < 3 && side == 0) { bead = hitBead(ro, rd, 1e4); } // the wet pane first: what lies behind it is traced along the bent path only
+    var back = false; var fin = false; let looking = clear; rise = 0.0; crisp = 1200.0; dropB = false; runB = 0.0; wideB = 0.0; sunk = false; seenS = -1.0; // set anew every time, or they would take up registers all the way
+    var bead = Bead(-1.0, vec3f(0.0), vec3f(0.0), false); if (!inside && b < 3 && side == 0) { bead = hitBead(ro, rd, 1e4); } // the wet pane first: what lies behind it is traced along the bent path only
     var h = hitAll(ro, rd, select(select(1e4, 50.0, side == 2), bead.t, bead.t > 0.0), inside); if (!inside && b < 3 && side == 0) { let r = hitRim(ro, rd, h.t, 0.0); if (r.id != NONE) { h = r; } }
-    bold = !looking; var w: WHit; if (side != 2) { w = hitWater(ro, rd, h.t, inside, select(select(130, 260, clear), 90, side == 1)); } if (w.kind == 1 && !inside && h.id == SOLID && V.metal < 0.5 && inPuddle(ro + rd * w.t, ro + rd * h.t)) { w.kind = 0; } var seg = select(h.t, w.t, w.kind != 0);
+    bold = !looking; var w: WHit; if (side != 2) { w = hitWater(ro, rd, h.t, inside, select(select(130, 260, clear), 90, side != 0)); } if (w.kind == 1 && !inside && h.id == SOLID && V.metal < 0.5 && inPuddle(ro + rd * w.t, ro + rd * h.t)) { w.kind = 0; } var seg = select(h.t, w.t, w.kind != 0);
     if (side == 2) { let e = max(boxHit(ro, rd, vec3f(0.0), V.L.xyz).y, 0.0); if (h.id == NONE || h.t > e + 0.002) { h.id = NONE; seg = e; } }
     var ts = -1.0; if (AT_SEA && !inside && side == 0) { ts = hitSea(ro, rd, seg, dist, select(24, 56, clear)); if (ts >= 0.0) { seg = ts; } }
-    if (bead.t > seg + 1e-4) { bead.t = -1.0; } var p = ro + rd * seg; var fw = (dist + seg) * V.pix;
-    if (!inside && side == 0) { C += wallGlass(ro, rd, seg, &T); }
-    if (select(b < 4, vol, side != 0)) { C += foamMarch(ro, rd, seg, inside, clear, &T); }
-    if (inside && b < 4 && side == 0) { C += bubbles(ro, rd, seg, &T); }
-    if (inside) { C += medium(ro, rd, seg, &T); }
-    if (clear && IN_WOOD) { C += T * shafts(ro, rd, seg); }
-    if (*first < 0.0 && !(bead.t > 0.0 && !dropB && dot(bead.m, bead.n) > 0.97)) { if (bead.t > 0.0 && dropB) { behind = 2.0 + round(min(runB, 0.6) * 200.0); } *first = select(dist + seg, 1e4, w.kind == 0 && h.id == NONE && ts < 0.0 && bead.t < 0.0); }
-    dist += seg;
-    if (bead.t > 0.0) { if (rise > 0.0) { lip = true; } rd = throughBead(p, rd, bead, &T, &C); ro = p + rd * 0.003; if (sunk) { ro = p + bead.n * 0.004 - vec3f(0.0, rise + 0.002, 0.0); inside = true; clear = false; spread = min(200.0 * fw, 0.25); dist += spread / V.pix; } if (bead.deep) { inside = true; clear = false; } /* from a drop outside straight into the water behind the glass */ if (max(T.x, max(T.y, T.z)) < 0.01) { open = false; break; } continue; }
-    clear = false; // from here on the path has met more than wet glass
-    if (ts >= 0.0) { C += T * haze(seaShade(p, rd, dist, b < 3), rd, dist); open = false; break; }
-    if (side == 1 && w.kind == 2) { seg = h.t; p = ro + rd * seg; fw = P.dist * V.pix + seg * V.pix; }
+    let drop = bead.t > 0.0 && bead.t <= seg + 1e-4;
+    if (lot[6][mine].x < 0.0 && !(drop && !dropB && dot(bead.m, bead.n) > 0.97)) { if (drop && dropB) { lot[6][me].y = 2.0 + round(min(runB, 0.6) * 200.0); } lot[6][me].x = select(dist + seg, 1e4, w.kind == 0 && h.id == NONE && ts < 0.0 && !drop); }
+    if (drop) { lot[4][me] = vec4f(bead.m, rise); lot[5][me] = vec4f(bead.n, select(crisp, -crisp, bead.deep)); } else { lot[4][me] = vec4f(h.n, 0.0); lot[5][me] = vec4f(w.n, 0.0); }
+    if (!inside && side == 0) { add(wallGlass(ro, rd, seg, &T)); }
+    if (select(b < 4, side == 3, side != 0)) { add(foamMarch(ro, rd, seg, inside, clear, &T)); }
+    if (inside && b < 4 && side == 0) { add(bubbles(ro, rd, seg, &T)); }
+    if (inside) { add(medium(ro, rd, seg, &T)); }
+    if (clear && IN_WOOD) { add(T * shafts(ro, rd, seg)); }
+    dist += seg; var p = ro + rd * seg; var fw = dist * V.pix;
+    if (drop) {
+      let k = lot[4][mine]; let l = lot[5][mine]; let d = Bead(seg, k.xyz, l.xyz, l.w < 0.0); rise = k.w; crisp = abs(l.w); if (rise > 0.0 && lot[3][mine].w == 0.0) { lot[3][me].w = -1.0; }
+      rd = throughBead(p, rd, d, &T); ro = p + rd * 0.003; if (sunk) { ro = p + d.n * 0.004 - vec3f(0.0, rise + 0.002, 0.0); inside = true; clear = false; let s = min(200.0 * fw, 0.25); lot[3][me].w = s; dist += s / V.pix; }
+      if (d.deep) { inside = true; clear = false; } /* from a drop outside straight into the water behind the glass */ if (max(T.x, max(T.y, T.z)) < 0.01) { return gathered(b); } continue;
+    }
+    clear = false; h.n = lot[4][mine].xyz; w.n = lot[5][mine].xyz; // from here on the path has met more than wet glass
+    if (ts >= 0.0) { add(T * haze(seaShade(p, rd, dist, b < 3), rd, dist)); return gathered(b); }
+    if (side != 0 && w.kind == 2) { seg = h.t; p = ro + rd * seg; fw = lot[0][mine].w * V.pix + seg * V.pix; }
     if (side != 0 && (w.kind == 1 || h.id == NONE)) { var s: vec3f;
-      if (w.kind == 1) { let F = fresnel(max(-dot(rd, w.n), 0.0), 1.0 / IOR); let r = reflect(rd, w.n); let deep = (V.scat.rgb / (V.absorb.rgb + V.scat.rgb + 0.3)) * shIrr(vec3f(0, 1, 0)) / PI + 0.3 * sky(vec3f(rd.x, abs(rd.y) * 0.5 + 0.2, rd.z), 3.0);
+      if (w.kind == 1) { let F = fresnel(max(-dot(rd, w.n), 0.0), 1.0 / IOR); let r = reflect(rd, w.n); let deep = (V.scat.rgb / (V.absorb.rgb + V.scat.rgb + 0.3)) * upIrr() / PI + 0.3 * sky(vec3f(rd.x, abs(rd.y) * 0.5 + 0.2, rd.z), 3.0);
         s = mix(deep, sky(vec3f(r.x, abs(r.y), r.z), 1.0) + sunLobe(r, 1500.0), F); }
       else if (side == 2) { s = sky(rd, 3.0) * 0.8; }
       else if (AT_SEA && rd.y < -0.002) { s = seaFar(ro, rd); }
-      else if (glint > 2400.0) { s = sky(rd, 0.0) + sunLobe(rd, glint); } else { s = sky(rd, 3.0) + sunLobe(rd, glint) + strips(ro, rd) * smoothstep(2400.0, 2000.0, glint) * lamps; }
-      C += T * s; back = true; continue;
+      else { s = mirrored(ro, rd); }
+      add(T * s); back = true; continue;
     }
     if (w.kind == 0 || side != 0) {
-      if (side == 0 && IN_BLACK && ((h.id == NONE && looking) || h.id == GROUND)) { open = false; break; } // nothing but black around the tank
-      if (h.id == NONE) { var s: vec3f; if (IN_WOOD) { s = wood(ro, rd, dist - seg); } else { s = sky(rd, 0.0); } if (looking) { s += select(1.0, woodSun(ro, 0.0), IN_WOOD) * light[0].rgb * 900.0 * smoothstep(0.999945, 0.99997, dot(rd, V.sun.xyz)); } else { s += sunLobe(rd, select(3000.0, 14000.0, IN_WOOD)); } C += T * s; open = false; break; }
-      if (h.id == ROOM && soft > 0.1 && side == 0) { C += T * skyP(ro, rd, min(2.0 + 10.0 * soft, 6.0)); open = false; break; } // blurred by the varnish: a few rays would only catch the lamps now and then
-      if (h.id == ROOM) { C += T * roomLit(p, rd, h.n, select(fw, fw / max(sqrt(abs(dot(rd, h.n))), 0.3), side == 0), side == 0); if (side != 0) { back = true; continue; } open = false; break; }
-      slick = 0.0; pooled = 0.0; lookD = rd; if (h.id >= BODY && side == 0) { seesSun(p, h.n); } let m = material(h, p, rd, select(fw, fw / max(abs(dot(rd, h.n)), 0.12), side == 0), select(select(0, 1, inside), 2, side != 0)); let dn = diffuse(m, h, p, inside);
-      if (side != 0) { C += T * select(haze(dn, rd, seg), dn, side == 2); back = true; continue; }
-       let deepIn = inside && !skin; if (skin) { rd = rdA; } let nr = select(m.nr, m.n, inside || dot(m.nr, m.nr) < 0.5); let nv = clamp(-dot(rd, nr), 0.0, 1.0);
+      if (IN_BLACK && ((h.id == NONE && looking) || h.id == GROUND)) { if (side != 0) { back = true; continue; } return gathered(b); } // nothing but black around the tank
+      if (h.id == NONE) { var s: vec3f; if (IN_WOOD) { s = wood(ro, rd, dist - seg); } else { s = sky(rd, 0.0); } if (looking) { s += select(1.0, woodSun(ro, 0.0), IN_WOOD) * light[0].rgb * 900.0 * smoothstep(0.999945, 0.99997, dot(rd, V.sun.xyz)); } else { s += sunLobe(rd, select(3000.0, 14000.0, IN_WOOD)); } add(T * s); return gathered(b); }
+      if (IN_ROOM && h.id == ROOM && soft > 0.1 && side == 0) { add(T * skyP(ro, rd, min(2.0 + 10.0 * soft, 6.0))); return gathered(b); } // blurred by the varnish: a few rays would only catch the lamps now and then
+      if (IN_ROOM && h.id == ROOM) { add(T * roomLit(p, rd, h.n, select(fw, fw / max(sqrt(abs(dot(rd, h.n))), 0.3), side == 0), side == 0)); if (side != 0) { back = true; continue; } return gathered(b); }
+      slick = 0.0; pooled = 0.0; poolD = 0.0; poolE = 0.0; deep = 0.0; tallD = 0.0; over = 0.0; lookD = rd; if (h.id >= BODY && side == 0) { seesSun(p, h.n); }
+      lot[5][me] = vec4f(T, dist); let m = material(h, p, rd, select(fw, fw / max(abs(dot(rd, h.n)), 0.12), side == 0), select(select(0, 1, inside), 2, side != 0)); let dn = diffuse(m, h, p, inside); let k = lot[5][mine]; T = k.xyz; dist = k.w;
+      if (side != 0) { add(T * select(haze(dn, rd, seg), dn, side == 2)); back = true; continue; }
+      let film = lot[7][mine]; let skin = film.w > 0.0; let deepIn = inside && !skin; if (skin) { rd = film.xyz; } let nr = select(m.nr, m.n, inside || dot(m.nr, m.nr) < 0.5); let nv = clamp(-dot(rd, nr), 0.0, 1.0);
       var bare = 1.0; if (skin && (h.id == SOLID || (h.id >= BODY && abs(bodies[max(h.id - BODY, 0)].w.w - 1.0) < 0.5))) { bare = 0.08; } // stone and timber have no varnish: under a film only the water mirrors, and that is counted already
       let f0 = select(m.f0, m.f0 * 0.12, inside && m.f0 < 0.1); let F = (f0 + (1.0 - f0) * pow(1.0 - nv, 5.0) * (1.0 - m.rough * 0.7)) * m.refl * bare;
-      if (h.id == GROUND) { C += T * (haze(dn * (1.0 - F), rd, dist)); T *= exp(-max(dist - 12.0, 0.0) / 260.0); } else { C += T * dn * (1.0 - F); }
+      if (h.id == GROUND) { add(T * (haze(dn * (1.0 - F), rd, dist))); T *= exp(-max(dist - 12.0, 0.0) / 260.0); } else { add(T * dn * (1.0 - F)); }
       if (h.id >= BODY || h.id == SOLID) { let hv = normalize(V.sun.xyz - rd); let a2 = max(m.rough * m.rough, 0.002); let nh = max(dot(nr, hv), 0.0); let q = nh * nh * (a2 * a2 - 1.0) + 1.0;
-        C += T * sunIrr(p, nr, h.id) * light[0].rgb * min(a2 * a2 / (PI * q * q), 60.0) * 0.25 * bare * (f0 + (1.0 - f0) * pow(1.0 - max(dot(hv, V.sun.xyz), 0.0), 5.0)); }
-      if (max(T.x, max(T.y, T.z)) * F < 0.012 || b > 4) { open = false; break; }
+        add(T * sunIrr(p, nr, h.id) * light[0].rgb * min(a2 * a2 / (PI * q * q), 60.0) * 0.25 * bare * (f0 + (1.0 - f0) * pow(1.0 - max(dot(hv, V.sun.xyz), 0.0), 5.0))); }
+      if (max(T.x, max(T.y, T.z)) * F < 0.012 || b > 4) { return gathered(b); }
       T *= F; soft = max(soft, m.rough); let jt = (vec3f(rnd(), rnd(), rnd()) - 0.5) * m.rough * m.rough * 1.2; rd = normalize(reflect(rd, nr) + jt); if (dot(rd, h.n) < 0.0) { rd = reflect(rd, h.n); } ro = p + h.n * 0.002;
-      if (pooled > 0.0 && !inside && pooled > rnd()) { ro = p + vec3f(0.0, poolD + 0.002, 0.0); C += T * strips(ro, rd) * smoothstep(0.1, 0.5, poolE); soft = 0.0; continue; } // a puddle mirrors what is really there
-      if (h.id >= BODY || h.id == SOLID || inside) { C += T * select(sky(rd, 2.0), sky(rd, 4.0) * mix(1.0, 0.4, min(over * 10.0, 1.0)), deepIn); if (h.id == SOLID && !inside && V.metal < 0.5) { C += T * strips(ro, rd) * mix(0.12, 1.0, smoothstep(0.96, 0.70, nr.y)); } else if (slick > 0.0 && !inside) { C += T * strips(ro, rd) * slick * min(1.0, 0.08 / max(F, 1e-3)); } open = false; break; }
+      if (pooled > 0.0 && !inside && pooled > rnd()) { ro = p + vec3f(0.0, poolD + 0.002, 0.0); add(T * strips(ro, rd) * smoothstep(0.1, 0.5, poolE)); soft = 0.0; continue; } // a puddle mirrors what is really there
+      if (h.id >= BODY || h.id == SOLID || inside) { add(T * select(sky(rd, 2.0), sky(rd, 4.0) * mix(1.0, 0.4, min(over * 10.0, 1.0)), deepIn)); if (h.id == SOLID && !inside && V.metal < 0.5) { add(T * strips(ro, rd) * mix(0.12, 1.0, smoothstep(0.96, 0.70, nr.y))); } else if (slick > 0.0 && !inside) { add(T * strips(ro, rd) * slick * min(1.0, 0.08 / max(F, 1e-3))); } return gathered(b); }
       continue;
     }
-    if (b > 0 && b < 4 && w.kind == 1 && behind == 0.0) { let q = vec3u(clamp(p / V.L.xyz, vec3f(0.0), vec3f(1.0)) * 254.0 + 1.0); behind = f32(q.x | (q.y << 8u) | (q.z << 16u)); }
-    var n = w.n; if (w.kind == 1) { n = ripple(p, n, max(log2(fw * 500.0), 0.0)); if (b < 3) { n = levelled(p, shallow(p, n, fw), fw); if (!inside && h.id >= BODY) { let thin = smoothstep(0.022, 0.008, (seg - h.t) * dot(rd, h.n)); if (thin > 0.0) { n = normalize(n - runny(p, h.n, bodies[h.id - BODY]) * thin); } } n = climb(p, n, fw); } } if (inside) { n = -n; }
+    if (b > 0 && b < 4 && w.kind == 1 && lot[6][mine].y == 0.0) { let q = vec3u(clamp(p / V.L.xyz, vec3f(0.0), vec3f(1.0)) * 254.0 + 1.0); lot[6][me].y = f32(q.x | (q.y << 8u) | (q.z << 16u)); }
+    var n = w.n; if (w.kind == 1) { n = ripple(p, n, max(log2(fw * 500.0), 0.0)); if (b < 3) { n = levelled(p, shallow(p, n, fw), fw); if (!inside && h.id >= BODY) { let thin = smoothstep(0.022, 0.008, (seg - h.t) * dot(rd, h.n)); if (thin > 0.0) { n = normalize(n - runny(p, h.n, bodies[h.id - BODY]) * thin); } } n = climb(p, n, fw); lot[6][me].z = glint; lot[6][me].w = lamps; } } if (inside) { n = -n; }
     let c0 = dot(rd, n); if (c0 > -0.02) { n = normalize(n - rd * (c0 + 0.02)); }
-    let eta = select(1.0 / IOR, IOR, inside); let F = fresnel(-dot(rd, n), eta); let r = reflect(rd, n);
-    if (F >= 0.999) { rd = r; ro = p + n * off; continue; }
+    let eta = select(1.0 / IOR, IOR, inside); let F = fresnel(-dot(rd, n), eta);
+    if (F >= 0.999) { rd = reflect(rd, n); ro = p + n * off; continue; }
     foamLod = clamp(log2(fw / max(sqrt(abs(dot(rd, w.n))), 0.3) * f32(textureDimensions(foamMap).x) / V.L.x), 0.0, 4.0);
     var fc = select(0.0, foamCover(p, w.n), w.kind == 1 && b < 5); if (w.kind == 1 && b < 5) { fc = max(fc, airy(p, fw)); }
     if (fc > 0.01) { // lacy foam: a thin, bright, rough layer on the interface
       let L = V.L.xz; let e = max(0.0025, fw); let gx = frothH(p.xz + vec2f(e, 0.0), foamLod) - frothH(p.xz - vec2f(e, 0.0), foamLod); let gz = frothH(p.xz + vec2f(0.0, e), foamLod) - frothH(p.xz - vec2f(0.0, e), foamLod); let pit = clamp(1.0 + (frothH(p.xz, foamLod) - frothH(p.xz, max(foamLod, 3.5))) * 95.0, 0.38, 1.12);
       let nf = normalize(w.n - vec3f(gx, 0.0, gz) * 0.42 / e); let s = hitOpaque(p + w.n * 0.01, V.sun.xyz, 8.0); let sun = light[0].rgb * select(0.0, 1.0, s.id == NONE);
-      let E = select(sun * max(dot(nf, V.sun.xyz), 0.0) + shIrr(nf), (sun * max(V.sun.y, 0.0) + shIrr(vec3f(0.0, 1.0, 0.0))) * 0.45, inside) * pit; C += T * fc * 0.9 / PI * foamTint() * mix(E, vec3f(dot(E, vec3f(0.2126, 0.7152, 0.0722))), select(0.6, 0.9, IN_ROOM)); T *= 1.0 - fc; // eyes take most of the light's colour out of something white, indoors even more
+      let E = select(sun * max(dot(nf, V.sun.xyz), 0.0) + shIrr(nf), (sun * max(V.sun.y, 0.0) + upIrr()) * 0.45, inside) * pit; add(T * fc * 0.9 / PI * foamTint() * mix(E, vec3f(dot(E, vec3f(0.2126, 0.7152, 0.0722))), select(0.6, 0.9, IN_ROOM))); T *= 1.0 - fc; // eyes take most of the light's colour out of something white, indoors even more
     }
-    let mt = max(T.x, max(T.y, T.z));
-    if (w.kind == 1) { if (!inside) { if (mt * F > 0.004) { side = 1; vol = mt * F > 0.03; } } else if (mt * F > 0.03 && b < 3) { side = 2; vol = false; } P.W = T * F; }
+    let mt = max(T.x, max(T.y, T.z)); let seen = T * F;
+    if (w.kind == 1) { if (!inside) { if (mt * F > 0.004) { side = select(1, 3, mt * F > 0.03); } } else if (mt * F > 0.03 && b < 3) { side = 2; } }
     T *= 1.0 - F; let rd1 = rd; rd = refract(rd, n, eta); ro = p - n * select(off, 0.0005, w.kind == 2);
-    if (!inside && (h.id >= BODY || h.id == SOLID)) { let gap = (seg - h.t) * dot(rd1, h.n); let s = -dot(rd, h.n); if (gap < 2.5 * off && s > 0.05) { ro = p + rd * max(gap - 0.0012, 0.0) / s; skin = true; rdA = rd1; } } // a film thinner than that step: go on right above the surface it lies on
+    if (!inside && (h.id >= BODY || h.id == SOLID)) { let gap = (seg - h.t) * dot(rd1, h.n); let s = -dot(rd, h.n); if (gap < 2.5 * off && s > 0.05) { ro = p + rd * max(gap - 0.0012, 0.0) / s; lot[7][me] = vec4f(rd1, 1.0); } } // a film thinner than that step: go on right above the surface it lies on
     inside = !inside; if (mt < 0.01 && side == 0) { break; }
-    if (side != 0) { P.ro = ro; P.dist = dist; P.rd = rd; P.inside = inside; P.T = T; P.last = mt < 0.01; P.C = C; ro = p + n * off; rd = r; inside = side == 2; T = vec3f(1.0); C = vec3f(0.0); }
+    if (side != 0) { lot[0][me] = vec4f(ro, dist); lot[1][me] = vec4f(rd, select(0.0, 1.0, inside) + select(0.0, 2.0, mt < 0.01)); lot[2][me] = vec4f(T, 0.0); ro = p + n * off; rd = reflect(rd1, n); inside = side == 2; T = seen; }
     continuing {
-      if (back) { ro = P.ro; dist = P.dist; rd = P.rd; inside = P.inside; T = P.T; C = P.C + P.W * C; back = false; side = 0; b = select(b + 1, 10, P.last); } else if (side == 0) { b++; }
-      break if (b >= 10);
+      if (back) { let k = lot[0][mine]; let l = lot[1][mine]; ro = k.xyz; dist = k.w; rd = l.xyz; inside = (u32(l.w) & 1u) != 0u; fin = l.w > 1.5; T = lot[2][mine].xyz; side = 0; } if (side == 0 && !fin) { b++; }
+      break if (fin || b >= 10);
     }
   }
-  if (open) { // still caught between two faces of a sheet: light from where it was heading, or a dim floor below
-    let up = shIrr(vec3f(0.0, 1.0, 0.0)); C += T * mix((light[0].rgb * V.sun.y + up) * 0.05, sky(vec3f(rd.x, abs(rd.y) + 0.02, rd.z), 3.0), smoothstep(-0.3, 0.4, rd.y)); }
-  return C;
+  // Still caught between two faces of a sheet: light from where it was heading, or a dim floor below.
+  return gathered(b) + T * mix((light[0].rgb * V.sun.y + upIrr()) * 0.05, sky(vec3f(rd.x, abs(rd.y) + 0.02, rd.z), 3.0), smoothstep(-0.3, 0.4, rd.y));
 }
 
 //#kernel trace
-//#use V:u bodies:u phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t foamMap:t solidTex:t bricksB:r:u32 gDrop:r gBin:r smp:s smpR:s skyTex:t light:r noiseTex:t wetTex:t dampTex:t pudTex:t paneTex:t bodyDamp:t cauFloor:t cauGround:t cauLight:t cloudTex:t SE:u seaD0:t seaD1:t seaD2:t seaN0:t seaN1:t seaN2:t fL0:t fL1:t fL2:t fShadow:t litter:t rPrim:r rGrp:r rLM:t rLD:t out:w outT:w
-@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
-  let sz = vec2u(V.res.xy); if (any(g.xy >= sz)) { return; } seed = hash(g.x + hash(g.y + hash(V.frame)));
+//#use V:u bodies:u phiTex:t outIdx:r outBox:r phiO:t foamTex:t mistTex:t aboveTex:t foamMap:t solidTex:t bricksB:r:u32 gDrop:r gBin:r smp:s smpR:s skyTex:t light:r noiseTex:t wetTex:t dampTex:t pudTex:t paneTex:t bodyDamp:t cauFloor:t cauGround:t cauLight:t cloudTex:t SE:u seaD0:t seaD1:t seaD2:t seaN0:t seaN1:t seaN2:t fL0:t fL1:t fL2:t fShadow:t litter:t rPrim:r rGrp:r rLM:t rLD:t out:w outT:w
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32, @builtin(local_invocation_id) lid: vec3u) {
+  let sz = vec2u(V.res.xy); if (any(g.xy >= sz)) { return; } me = li; mine = lid.x + 8u * lid.y; seed = hash(g.x + hash(g.y + hash(V.frame)));
   let uv = ((vec2f(g.xy) + 0.5 + V.jit.xy) * V.res.zw * 2.0 - 1.0) * vec2f(1.0, -1.0);
   var rd = normalize(V.fwd.xyz + V.right.xyz * uv.x + V.up.xyz * uv.y); var ro = V.eye.xyz; let axis = normalize(V.fwd.xyz);
   if (V.lens > 0.0) { let fp = ro + rd * V.focus / dot(rd, axis); let a = rnd() * 2.0 * PI; let q = sqrt(rnd()) * V.lens; ro += (normalize(V.right.xyz) * cos(a) + normalize(V.up.xyz) * sin(a)) * q; rd = normalize(fp - ro); }
-  var t = 0.0; var c = radiance(ro, rd, &t); if (any(c != c)) { c = vec3f(0.0); }
-  let deep = turns >= 4 || lip; // through several layers of water, or through its narrow edge on the glass, the picture is finer than a pixel: the temporal filter gets to know by a minus sign
-  textureStore(out, g.xy, vec4f(min(c, vec3f(6000.0)), 1.0)); textureStore(outT, g.xy, vec4f(t, select(behind, -max(behind, 1.0), deep), 0.0, 0.0));
+  var c = radiance(ro, rd); if (any(c != c)) { c = vec3f(0.0); } let k = lot[6][mine];
+  let deep = turns >= 4 || lot[3][mine].w != 0.0; // through several layers of water, or through its narrow edge on the glass, the picture is finer than a pixel: the temporal filter gets to know by a minus sign
+  textureStore(out, g.xy, vec4f(min(c, vec3f(6000.0)), 1.0)); textureStore(outT, g.xy, vec4f(k.x, select(k.y, -max(k.y, 1.0), deep), 0.0, 0.0));
 }

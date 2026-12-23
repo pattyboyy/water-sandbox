@@ -41,9 +41,9 @@ fn seaShade(p: vec3f, rd: vec3f, dist: f32, near: bool) -> vec3f {
   var sun = light[0].rgb; { let b = boxHit(p, S, lo, hi); if (b.x < b.y && b.y > 0.0) { sun *= 0.0; } }
   let hv = normalize(S - rd); let z = -hv.xz / max(hv.y, 0.05) - s.xy; let v = s.zw + 6e-5; let pd = exp(-0.5 * (z.x * z.x / v.x + z.y * z.y / v.y)) / (2.0 * PI * sqrt(v.x * v.y));
   let fh = 0.02 + 0.98 * pow(1.0 - max(dot(hv, S), 0.0), 5.0); let glint = min(sun * fh * pd / (4.0 * pow(max(hv.y, 0.05), 4.0) * max(c, 0.06)), vec3f(400.0));
-  let E = sun * max(S.y, 0.0) + shIrr(vec3f(0.0, 1.0, 0.0)); var B = vec3f(0.0040, 0.026, 0.038) * E / PI; // light scattered back out of deep water
+  let E = sun * max(S.y, 0.0) + upIrr(); var B = vec3f(0.0040, 0.026, 0.038) * E / PI; // light scattered back out of deep water
   let crest = clamp(D.y / SE.D.y + 0.25, 0.0, 1.0); B += sun * vec3f(0.005, 0.027, 0.034) * crest * crest * (0.18 + 2.2 * pow(max(dot(normalize(vec2f(rd.x, rd.z)), normalize(S.xz)), 0.0), 3.0)) * (0.35 + length(s.xy)); // and through thin crests
-  if (near && dist < 60.0) { let w = refract(rd, n, 1.0 / IOR); let b = boxHit(p, w, lo, hi); if (b.x < b.y && b.x > 0.0) { let tr = exp(-vec3f(0.75, 0.30, 0.26) * b.x * 1.6); B = mix(B, vec3f(0.05, 0.055, 0.06) * shIrr(vec3f(0.0, 1.0, 0.0)) / PI + vec3f(0.01) * sun * max(dot(boxN(p + w * b.x, lo, hi), S), 0.0), tr); } }
+  if (near && dist < 60.0) { let w = refract(rd, n, 1.0 / IOR); let b = boxHit(p, w, lo, hi); if (b.x < b.y && b.x > 0.0) { let tr = exp(-vec3f(0.75, 0.30, 0.26) * b.x * 1.6); B = mix(B, vec3f(0.05, 0.055, 0.06) * upIrr() / PI + vec3f(0.01) * sun * max(dot(boxN(p + w * b.x, lo, hi), S), 0.0), tr); } }
   // breaking crests, and the rim of foam where the sea meets the plinth
   let dx = max(max(lo.x - p.x, p.x - hi.x), max(lo.z - p.z, p.z - hi.z)); var f = D.w; if (near) { let e = nz(p.xz * 0.9 + V.time * vec2f(0.013, 0.009), 0.0); f = max(f, 0.62 * smoothstep(0.05 + 0.34 * e.r * e.r, 0.0, dx) * smoothstep(-0.2, 0.7, D.y / SE.D.y + 0.5 * e.g)); }
   var C = R * F + glint + B * (1.0 - F); if (f < 0.01) { return C; }
@@ -57,5 +57,5 @@ fn seaShade(p: vec3f, rd: vec3f, dist: f32, near: bool) -> vec3f {
 fn seaFar(ro: vec3f, rd: vec3f) -> vec3f {
   let t = (V.seaY - ro.y) / min(rd.y, -1e-4); let p = ro + rd * t; let s = seaS(p.xz, max(t * V.pix * 6.0, 0.05)); var n = normalize(vec3f(-s.x, 1.0, -s.y)); let c0 = dot(n, rd); if (c0 > -0.04) { n = normalize(n - rd * (c0 + 0.04)); }
   let sg = sqrt(0.5 * (s.z + s.w)); let F = 0.02 + 0.98 * pow(1.0 - clamp(-dot(n, rd), 0.0, 1.0), 5.0 * exp(-2.69 * sg)) / (1.0 + 22.7 * pow(sg, 1.5));
-  let E = light[0].rgb * max(V.sun.y, 0.0) + shIrr(vec3f(0.0, 1.0, 0.0)); return haze(mix(vec3f(0.0040, 0.026, 0.038) * E / PI, seaSky(reflect(rd, n), sg * sg), F), rd, t);
+  let E = light[0].rgb * max(V.sun.y, 0.0) + upIrr(); return haze(mix(vec3f(0.0040, 0.026, 0.038) * E / PI, seaSky(reflect(rd, n), sg * sg), F), rd, t);
 }

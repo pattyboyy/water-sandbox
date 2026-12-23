@@ -65,7 +65,7 @@ fn hitBead(ro: vec3f, rd: vec3f, tm: f32) -> Bead {
     let out = k == 0 || k == 3; let s = paneS(p, V.L.xyz); let x = vec2f(s + select(0.0, W, out), p.y); if (textureSampleLevel(paneTex, smp, x / vec2f(2.0 * W, V.L.y), 0.0).y <= 0.0) { continue; } // dry
     let deep = textureSampleLevel(phiTex, smp, (p - o * 0.5 * V.h) / V.L.xyz, 0.0).x < 0.0; if (select(deep, outPhi((p + o * 0.3 * V.h) * 2.0 / V.h) < 0.0, out)) { continue; } // water stands on it
     if (!out) { let y = edgeUp(p, o, t * V.pix); if (y > 0.0) { rise = y; dropB = false; let c = 1.0 - 0.5 * y * y / (0.0027 * 0.0027); let u = 0.5 * t * V.pix / 0.0027; crisp = clamp(0.25 / (u * u), 6.0, 1200.0); return Bead(t, normalize(vec3f(0.0, c, 0.0) - o * sqrt(max(1.0 - c * c, 0.0))), -o, false); } }
-    var g = beadAt(x); let f = rillAt(x); if (f.z > 0.0) { let k = smoothstep(-1.5e-4, 1.5e-4, f.z - g.z); wideB = mix(wideB, wideR, k); if (k > 0.5) { runB = 0.0; } g = vec3f(mix(g.xy, f.xy, k), max(f.z, g.z)); } dropB = g.z > 0.0;
+    var g = beadAt(x); let f = rillAt(x); if (f.z > 0.0) { let k = smoothstep(-1.5e-4, 1.5e-4, f.z - g.z); wideB = select(wideR, mix(wideB, wideR, k), g.z > 0.0); if (k > 0.5) { runB = 0.0; } g = vec3f(mix(g.xy, f.xy, k), max(f.z, g.z)); } dropB = g.z > 0.0;
     if (g.z > 0.0) { g = vec3f(g.xy * clamp(g.z / (max(length(g.xy), 0.1) * min(0.8 * t * V.pix, 0.3 * wideB)), 0.0, 1.0), 1.0); } /* the edge fades in over a pixel, or it would show steps before moving water */
     if (g.z <= 0.0) { let w = sheetTilt(x); g = vec3f(w, f32(dot(w, w) > 1e-6)); } let n = select(-o, o, out); if (g.z > 0.0) { return Bead(t, normalize(n - paneT(s, V.L.xyz) * g.x - vec3f(0.0, g.y, 0.0)), n, deep && k == 0); } }
   return r;
@@ -73,30 +73,34 @@ fn hitBead(ro: vec3f, rd: vec3f, tm: f32) -> Bead {
 /// Light that a drop mirrors: the surroundings, the sun and, in the black venue, the side lights.
 /// Only curved water shows the side lights (b = how far it leans off the pane): a flat sheet mirrors no more than the dry glass does.
 fn gleam(p: vec3f, d: vec3f, F: f32, b: Bead) -> vec3f { return skyP(p, d, 1.0) + sunLobe(d, crisp) + strips(p, d) * min(1.0, 0.05 / max(F, 1e-3)) * smoothstep(0.002, 0.02, 1.0 - dot(b.m, b.n)); }
-/// Bends the path through a drop. What it mirrors is added to C.
-fn throughBead(p: vec3f, rd: vec3f, b: Bead, T: ptr<function, vec3f>, C: ptr<function, vec3f>) -> vec3f {
+/// Bends the path through a drop. What it mirrors is added to the light.
+fn throughBead(p: vec3f, rd: vec3f, b: Bead, T: ptr<function, vec3f>) -> vec3f {
   sunk = false;
   if (dot(rd, b.n) > 0.0) { // in through the pane, out through the dome
     let w = refract(rd, -b.n, 1.0 / IOR); let c = dot(w, b.m);
     if (rise > 0.0) { if (c <= 0.02) { sunk = true; return normalize(vec3f(w.x, min(w.y, -0.08), w.z)); } if (fresnel(c, IOR) > 0.5) { let r = reflect(w, -b.m); if (r.y < 0.0) { sunk = true; return r; } } } // the climbing edge of the pool: down into it, or thrown down by total reflection
-    let F = select(fresnel(c, IOR), 1.0, c <= 0.02); let r = reflect(w, -b.m); *C += *T * F * gleam(p - b.n * 0.01, normalize(r - b.n * 0.05), F, b); *T *= 1.0 - F;
+    let F = select(fresnel(c, IOR), 1.0, c <= 0.02); let r = reflect(w, -b.m); add(*T * F * gleam(p - b.n * 0.01, normalize(r - b.n * 0.05), F, b)); *T *= 1.0 - F;
     let o = refract(w, -b.m, IOR); if (dot(o, o) < 0.5) { return normalize(w - b.m * c + b.n * 0.05); } return o;
   }
-  var m = b.m; let c0 = dot(rd, m); if (c0 > -0.03) { m = normalize(m - rd * (c0 + 0.03)); } let F = fresnel(-dot(rd, m), 1.0 / IOR); *C += *T * F * gleam(p + b.n * 0.01, reflect(rd, m), F, b); *T *= 1.0 - F;
-  let w = refract(rd, m, 1.0 / IOR); if (b.deep) { return w; } let c = -dot(w, b.n); let G = select(fresnel(c, IOR), 1.0, c <= 0.02); *C += *T * G * gleam(p + b.n * 0.01, reflect(w, b.n), G, b); *T *= 1.0 - G; let o = refract(w, b.n, IOR); if (dot(o, o) < 0.5) { return rd; } return o;
+  var m = b.m; let c0 = dot(rd, m); if (c0 > -0.03) { m = normalize(m - rd * (c0 + 0.03)); } let F = fresnel(-dot(rd, m), 1.0 / IOR); add(*T * F * gleam(p + b.n * 0.01, reflect(rd, m), F, b)); *T *= 1.0 - F;
+  let w = refract(rd, m, 1.0 / IOR); if (b.deep) { return w; } let c = -dot(w, b.n); let G = select(fresnel(c, IOR), 1.0, c <= 0.02); add(*T * G * gleam(p + b.n * 0.01, reflect(w, b.n), G, b)); *T *= 1.0 - G; let o = refract(w, b.n, IOR); if (dot(o, o) < 0.5) { return rd; } return o;
 }
 // ---- on floating objects: an opaque surface under the drops, so they show as glints, a dark edge and a bright far side ----
 var<private> tallD: f32; // height of the water at the spot that dewAt() found last (m)
 var<private> slick: f32; // the surface that was hit last carries water that mirrors the side lights
 /// Drop at lp on object k: slope of its surface (xyz, in the frame of the object) and how far out it was hit (w; 0 = none).
+struct Dew { q: vec2f, sd: vec2f, odd: f32, tail: f32, e: vec3f }; // where in the drop (in radii), its shape, and the way it points
+fn dewShape(j: u32, o: vec4f, v: vec4f, x: vec3f, n: vec3f, e2: vec3f) -> Dew {
+  let t = clamp(min(length(v.xyz) * 3.0, 0.0118 / o.w - 1.0), 0.0, 0.9); /* no farther than the cells that are searched */ let y2 = normalize(e2 * 0.02 - (v.xyz - n * dot(v.xyz, n))); // the tail points back along its way
+  return Dew(vec2f(dot(x, cross(y2, n)), dot(x, y2)) / o.w, unpack4x8snorm(j * 2654435761u).xy, smoothstep(0.002, 0.006, o.w) * 0.20, t, y2);
+}
 fn dewAt(k: u32, lp: vec3f, n: vec3f, up: vec3f) -> vec4f {
-  let c0 = vec3i(floor(lp / DCELL - 0.5)); let hill = up - n * dot(up, n); let steep = length(hill); let e2 = normalize(hill + n.zxy * 1e-3); var h = 0.0; var q = vec2f(0.0); var sd = vec2f(0.0); var odd = 0.0; var tail = 0.0; var b2 = e2; var R = 1.0;
+  let c0 = vec3i(floor(lp / DCELL - 0.5)); let hill = up - n * dot(up, n); let steep = length(hill); let e2 = normalize(hill + n.zxy * 1e-3); var h = 0.0; var id = 0u;
   for (var a = 0; a < 8; a++) { let s = dewSlot(k, c0 + vec3i(a & 1, (a >> 1) & 1, a >> 2)); let m = min(gBin[s], 15u);
     for (var i = 1u; i <= m; i++) { let j = gBin[s + i]; let o = gDrop[DEW0 + 2u * j]; if (o.w <= 0.0) { continue; } let x = lp - o.xyz; if (dot(x, x) > 5.5 * o.w * o.w) { continue; } let v = gDrop[DEW0 + 2u * j + 1u]; if (u32(v.w) != k) { continue; }
-      let t = clamp(min(length(v.xyz) * 3.0, 0.0118 / o.w - 1.0), 0.0, 0.9); /* no farther than the cells that are searched */ let y2 = normalize(e2 * 0.02 - (v.xyz - n * dot(v.xyz, n))); // the tail points back along its way
-      let u = vec2f(dot(x, cross(y2, n)), dot(x, y2)) / o.w; let f = unpack4x8snorm(j * 2654435761u).xy; let g = smoothstep(0.002, 0.006, o.w) * 0.20; let z = o.w * dome(u, f, g, t, 0.28 * steep); if (z > h) { h = z; q = u; sd = f; odd = g; tail = t; b2 = y2; R = o.w; } } }
-  if (h <= 0.0) { return vec4f(0.0); } tallD = h; let e = 0.02; let c = h / R;
-  return vec4f((cross(b2, n) * (dome(q + vec2f(e, 0.0), sd, odd, tail, 0.28 * steep) - c) + b2 * (dome(q + vec2f(0.0, e), sd, odd, tail, 0.28 * steep) - c)) / e, 1.0 - c / 0.47);
+      let d = dewShape(j, o, v, x, n, e2); let z = o.w * dome(d.q, d.sd, d.odd, d.tail, 0.28 * steep); if (z > h) { h = z; id = j; } } }
+  if (h <= 0.0) { return vec4f(0.0); } tallD = h; let o = gDrop[DEW0 + 2u * id]; let d = dewShape(id, o, gDrop[DEW0 + 2u * id + 1u], lp - o.xyz, n, e2); let e = 0.02; let c = h / o.w;
+  return vec4f((cross(d.e, n) * (dome(d.q + vec2f(e, 0.0), d.sd, d.odd, d.tail, 0.28 * steep) - c) + d.e * (dome(d.q + vec2f(0.0, e), d.sd, d.odd, d.tail, 0.28 * steep) - c)) / e, 1.0 - c / 0.47);
 }
 /// swell() on the three planes of an object, blended by where the surface faces: value and slope.
 fn swell3(p: vec3f, w: vec3f) -> vec4f {

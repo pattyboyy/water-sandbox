@@ -37,16 +37,21 @@ fn shallow(p: vec3f, n: vec3f, fw: f32) -> vec3f {
   let k = run * smoothstep(0.055, 0.015, solidAt(p)); if (k < 0.02) { return n; } var on = 0.0; lamps = smoothstep(0.03, 0.22, 1.0 - n.y); glint = mix(2500.0, 0.25 / (V.sheen * V.sheen), k * lamps); /* water that rests on a ledge is a clear mirror; only where it races down is it rough */ return normalize(n - filmTilt(p, n, 1.0, fw, &on) * k);
 }
 /// Water that runs or has run at p (cling.wgsl), on stone (on = 0) or on object on - 1, there in its own frame: slope (xyz) and depth (w, m) of the tracks.
-var<private> trB: vec3i; var<private> trS: i32; var<private> deep: f32; /* m of water */ var<private> soaked: f32; // how dark the stone is under and beside a track
-fn trackVal(c: vec3i, on: u32) -> f32 {
-  let b = trackCell(c); if (any(b != trB)) { trB = b; trS = -1; let k = trackKey(b, on); let h = hash(k); for (var i = 0u; i < 4u; i++) { let s = (h + i) & (TBN - 1u); if (gBin[TKEY + s] == k) { trS = i32(s); break; } } }
-  if (trS < 0) { return 0.0; } return f32(gBin[TVAL + u32(trS) * 64u + trackIn(c, b)]) * TU;
+var<private> trA: vec4i; var<private> trB: vec4i; /* where the eight blocks around it are kept, -1 = not at all */ var<private> deep: f32; /* m of water */ var<private> soaked: f32; // how dark the stone is under and beside a track
+fn trackAt(b: vec3i, on: u32) -> i32 {
+  let k = trackKey(b, on); let q = (vec4u(hash(k)) + vec4u(0u, 1u, 2u, 3u)) & vec4u(TBN - 1u); let e = vec4u(gBin[TKEY + q.x], gBin[TKEY + q.y], gBin[TKEY + q.z], gBin[TKEY + q.w]) == vec4u(k); return select(-1, i32(select(select(select(q.w, q.z, e.z), q.y, e.y), q.x, e.x)), any(e));
 }
+fn trackVal(c: vec3i, b0: vec3i) -> f32 {
+  let b = trackCell(c); let o = b - b0; let q = select(trA, trB, o.z > 0); let e = select(q.xy, q.zw, o.y > 0); let s = select(e.x, e.y, o.x > 0); if (s < 0) { return 0.0; } return f32(gBin[TVAL + u32(s) * 64u + trackIn(c, b)]) * TU;
+}
+fn spline(d: vec2f) -> vec4f { let a = 1.5 - abs(d); let n = a > vec2f(1.0); return vec4f(select(0.5 * a * a, 0.75 - d * d, n), select(-sign(d) * a, -2.0 * d, n)); } // quadratic B-spline at a distance of d cells: value, slope
 fn tracks(p: vec3f, on: u32) -> vec4f {
-  var h = 0.0; soaked = 0.0; var g = vec3f(0.0); let u = p / TV; let c = floor(u); let f = u - c - 0.5; trB = vec3i(-99); // quadratic B-splines: value and slope are smooth across cells
-  let w0 = 0.5 * (0.5 - f) * (0.5 - f); let w1 = 0.75 - f * f; let w2 = 0.5 * (0.5 + f) * (0.5 + f); let d0 = f - 0.5; let d1 = -2.0 * f; let d2 = f + 0.5; let wx = vec3f(w0.x, w1.x, w2.x); let dx = vec3f(d0.x, d1.x, d2.x);
-  for (var z = 0; z < 3; z++) { let wz = select(select(w2.z, w1.z, z == 1), w0.z, z == 0); let dz = select(select(d2.z, d1.z, z == 1), d0.z, z == 0); for (var y = 0; y < 3; y++) { let wy = select(select(w2.y, w1.y, y == 1), w0.y, y == 0); let dy = select(select(d2.y, d1.y, y == 1), d0.y, y == 0);
-    let o = vec3i(c) + vec3i(-1, y - 1, z - 1); let t = vec3f(trackVal(o, on), trackVal(o + vec3i(1, 0, 0), on), trackVal(o + vec3i(2, 0, 0), on)); let a = dot(t, wx); h += a * wy * wz; soaked += dot(min(t * 1e5, vec3f(1.0)), wx) * wy * wz; g += vec3f(dot(t, dx) * wy * wz, a * dy * wz, a * wy * dz); } }
+  soaked = 0.0; let u = p / TV; let c = floor(u); let b0 = trackCell(vec3i(c) - 1); let two = trackCell(vec3i(c) + 1) != b0; // the 27 cells around p lie in one to eight blocks. Where no water has run there are none
+  trA = vec4i(trackAt(b0, on), trackAt(b0 + vec3i(1, 0, 0), on), trackAt(b0 + vec3i(0, 1, 0), on), trackAt(b0 + vec3i(1, 1, 0), on)); trB = vec4i(trackAt(b0 + vec3i(0, 0, 1), on), trackAt(b0 + vec3i(1, 0, 1), on), trackAt(b0 + vec3i(0, 1, 1), on), trackAt(b0 + vec3i(1, 1, 1), on));
+  let ok = (two.xxxx | vec4<bool>(true, false, true, false)) & (two.yyyy | vec4<bool>(true, true, false, false)); trA = select(vec4i(-1), trA, ok); trB = select(vec4i(-1), trB, ok & two.zzzz);
+  if (all(max(trA, trB) < vec4i(0))) { return vec4f(0.0); } var h = 0.0; var g = vec3f(0.0); let f = u - c - 0.5; // quadratic B-splines: value and slope are smooth across cells
+  for (var z = 0; z < 3; z++) { for (var y = 0; y < 3; y++) { let v = spline(f.yz - vec2f(f32(y - 1), f32(z - 1))); let wy = v.x; let wz = v.y; let dy = v.z; let dz = v.w;
+    let o = vec3i(c) + vec3i(-1, y - 1, z - 1); let t = vec3f(trackVal(o, b0), trackVal(o + vec3i(1, 0, 0), b0), trackVal(o + vec3i(2, 0, 0), b0)); let wx = vec3f(0.5 * (0.5 - f.x) * (0.5 - f.x), 0.75 - f.x * f.x, 0.5 * (0.5 + f.x) * (0.5 + f.x)); let dx = vec3f(f.x - 0.5, -2.0 * f.x, f.x + 0.5); let a = dot(t, wx); h += a * wy * wz; soaked += dot(min(t * 1e5, vec3f(1.0)), wx) * wy * wz; g += vec3f(dot(t, dx) * wy * wz, a * dy * wz, a * wy * dz); } }
   return vec4f(g / TV, h);
 }
 /// Streams on stone: slope of their surface (xyz) and whether there is water at p (w). The tracks tr give the bed that is always filled, the drops the swellings that run down it.

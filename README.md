@@ -52,7 +52,7 @@ Then open http://localhost:8123 in a recent Chrome or Edge. Add `?q=low|medium|h
 - Frames are drawn on every n-th display refresh to hold the chosen rate, and the traced resolution adapts between 50% and the maximum you set (Performance panel).
 
 **Rendering** (`shaders/scene.wgsl`, `render.wgsl`, `caustics.wgsl`, `sky.wgsl`, driven by `src/renderer.js`)
-- The liquid surface is a distance field rebuilt every frame and ray traced with multi-bounce refraction, total internal reflection and absorption.
+- The liquid surface is a distance field rebuilt every frame and ray traced with multi-bounce refraction, total internal reflection and absorption. What a ray needs only later is parked in shared memory, so that more rays run side by side.
 - Caustics and shadows come from about 450,000 sun rays traced through the water each frame.
 - By default the tank stands in plain black, lit by a soft light that only the water, glass and objects see (`studio` in `sky.wgsl`). Other surroundings are in the panel.
 - The bedroom at dusk: 367 simple shapes (`src/room.js`), ray traced exactly, also in reflections and through the water (`roomcore.wgsl`). Its light, with all bounces, is path traced into a light map: a rough version at load, refined over the first few seconds (`room.wgsl`, `roomlm.wgsl`). A lamp above the tank makes the caustics; the Sun sliders move it. Spilled water wets the floorboards.

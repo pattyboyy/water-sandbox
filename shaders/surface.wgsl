@@ -233,3 +233,17 @@ fn even(c: vec3i, lo3: vec3i, hi3: vec3i) -> f32 {
   }
   dst[bidx(b)] = u32(m[0] | (m[1] << 4u) | (m[2] << 8u) | (m[3] << 12u) | (m[4] << 16u));
 }
+//#if !HALF
+//#kernel above
+//#use bricksB:r:u32 foamTex:t mistTex:t smp:s aboveTex:w
+// Bubbles (x) and drops (y) above each place, added up from the top of the tank down, in fine cells: what skylight has to get past (render.wgsl). One thread per column of 4 x 4 fine cells.
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) {
+  let c = vec2i(g.xy); if (c.x >= NX / 2 || c.y >= NZ / 2) { return; } var s = vec2f(0.0);
+  for (var y = NY / 2 - 1; y >= 0; y--) {
+    let i = vec3i(c.x, y, c.y); let w = bricksB[bidx(i / 2)]; var a = vec2f(0.0); let q = vec3f(i) * 4.0 + 2.0;
+    if (((w >> 8u) & 15u) == 0u) { for (var k = 0; k < 8; k++) { a.x += 0.5 * textureSampleLevel(foamTex, smp, (q + vec3f(vec3i(k & 1, (k >> 1) & 1, k >> 2)) * 2.0 - 1.0) / vec3f(vec3i(NX, NY, NZ) * 2), 0.0).x; } } // eight looks between the cells: the mean of all 64
+    if (((w >> 12u) & 15u) == 0u) { a.y = 4.0 * 0.0061 * textureLoad(mistTex, i, 0).x; } // as mistAt
+    textureStore(aboveTex, i, vec4f(s + 0.5 * a, 0.0, 0.0)); s += a;
+  }
+}
+//#endif

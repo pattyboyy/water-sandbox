@@ -31,7 +31,7 @@ export class Renderer {
       floorA: [0.80, 0.83, 0.82], floorB: [0.62, 0.72, 0.74], darkA: [0.13, 0.22, 0.27], darkB: [0.08, 0.16, 0.21], solidTint: [1, 1, 1], tile: 0.25, glass: 1, place: 'black', wind: 7, windDir: 62 };
     const T = GPUTextureUsage, R = gpu.res;
     this.V = gpu.uniform('V', {
-      eye: 'vec4f', fwd: 'vec4f', right: 'vec4f', up: 'vec4f', sun: 'vec4f', su: 'vec4f', sv: 'vec4f', pu: 'vec4f', pv: 'vec4f', sunW: 'vec4f', L: 'vec4f', absorb: 'vec4f', scat: 'vec4f',
+      eye: 'vec4f', fwd: 'vec4f', right: 'vec4f', up: 'vec4f', sun: 'vec4f', su: 'vec4f', sv: 'vec4f', pu: 'vec4f', pv: 'vec4f', sunW: 'vec4f', L: 'vec4f', solLo: 'vec4f', solHi: 'vec4f', absorb: 'vec4f', scat: 'vec4f',
       floorA: 'vec4f', floorB: 'vec4f', solidTint: 'vec4f', res: 'vec4f', ores: 'vec4f', jit: 'vec4f', pjit: 'vec4f', prect: 'vec4f', pickDir: 'vec4f', prevVP: 'mat4x4f', gext: 'vec2f',
       lext: 'f32', margin: 'f32', gy: 'f32', h: 'f32', pix: 'f32', time: 'f32', pn: 'vec2u', tile: 'f32', glass: 'f32', ripple: 'f32', film: 'f32', fine: 'f32', sheen: 'f32', strip: 'f32', waterY: 'f32', lens: 'f32', focus: 'f32',
       cauBlend: 'f32', taa: 'f32', reset: 'f32', exposure: 'f32', contrast: 'f32', sat: 'f32', sharp: 'f32', foamK: 'f32', frame: 'u32', nBodies: 'u32', hasSolid: 'u32', sea: 'f32', seaY: 'f32', wood: 'f32', rim: 'f32', room: 'f32', black: 'f32', simDt: 'f32', mblur: 'f32', metal: 'f32' });
@@ -39,7 +39,7 @@ export class Renderer {
     this.LM = gpu.uniform('LM', { ext: 'array<vec4f,3>', box: 'array<vec4f,3>' });
     gpu.sampler('smpR', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' });
     this.skySize(fluid.small ? 1024 : 4096); gpu.texture('noiseTex', 'rgba16float', [1024, 1024], { mips: 11 });
-    gpu.buffer('light', 'vec4f', 10); gpu.buffer('expo', 'f32', 4); gpu.buffer('pickOut', 'vec4f', 4); gpu.buffer('photon', 'vec4f', this.opt.pn ** 2 * 2);
+    gpu.buffer('light', 'vec4f', 11); gpu.buffer('expo', 'f32', 4); gpu.buffer('pickOut', 'vec4f', 4); gpu.buffer('photon', 'vec4f', this.opt.pn ** 2 * 2);
     const att = T.RENDER_ATTACHMENT | T.TEXTURE_BINDING;
     // Sunlight on the tank floor, on the ground and on objects. All three are drawn at once, side by side in cauRaw, with gaps so wide that no light shows up in the next map.
     const a = 1024 / half, gap = 32; this.maps = { cauFloor: [0, 0, 2 * a, a], cauGround: [0, a + gap, a, a], cauLight: [a + gap, a + gap, a, a] }; gpu.texture('cauRaw', 'rgba16float', [2 * a + gap, 2 * a + gap], { usage: att });
@@ -132,7 +132,7 @@ export class Renderer {
     if (wood) { const x = b.eye[0] - c[0], z = b.eye[2] - c[2], q = Math.hypot(x, z) / (LAYERS[0] - 0.8); if (q > 1) { b.eye[0] = c[0] + x / q; b.eye[2] = c[2] + z / q; } b.eye[1] = Math.max(b.eye[1], gy + 0.15); }
     if (sea) b.eye[1] = Math.max(b.eye[1], seaY + this.seaTop + 0.1); this.b = b; f.groundY = sea ? seaY : gy;
     this.V.set({ eye: [...b.eye, 1], fwd: [...b.fwd, 0], right: [...b.right.map(x => x * b.tx), 0], up: [...b.up.map(x => x * b.ty), 0], sun: [...sun, 0], su: [...su, 0], sv: [...sv, 0], pu: [...this.rays.pu, 0], pv: [...this.rays.pv, 1 / this.rays.k], sunW: [...sunW, 0],
-      L: [...L, 0], absorb: [...l.absorb, 0], scat: [...l.scat, l.mud ?? 0], floorA: [...(black ? l.darkA : l.floorA), 0], floorB: [...(black ? l.darkB : l.floorB), 0], solidTint: [...l.solidTint, 0], res: [this.rw, this.rh, 1 / this.rw, 1 / this.rh], ores: [this.w, this.h, 1 / this.w, 1 / this.h],
+      L: [...L, 0], solLo: [...f.solBox[0], 0], solHi: [...f.solBox[1], 0], absorb: [...l.absorb, 0], scat: [...l.scat, l.mud ?? 0], floorA: [...(black ? l.darkA : l.floorA), 0], floorB: [...(black ? l.darkB : l.floorB), 0], solidTint: [...l.solidTint, 0], res: [this.rw, this.rh, 1 / this.rw, 1 / this.rh], ores: [this.w, this.h, 1 / this.w, 1 / this.h],
       jit: [halton(i, 2) - 0.5, halton(i, 3) - 0.5, 0, 0], pjit: [halton(i, 5) - 0.5, halton(i, 7) - 0.5, 0, 0], prect: this.rays.r, prevVP: this.prevVP ?? M, gext, lext, margin: m, gy, h: f.h,
       pix: 2 * b.ty / this.h, time: f.time, pn: this.rays.n, tile: l.tile, glass: l.glass, ripple: o.ripple, film: o.film /* m, waves on running films */, fine: o.fine, strip: o.strip, sheen: o.sheen /* slope of the ripples too fine to draw */, waterY: f.scene?.waterY ?? 0.4, lens: o.lens, focus: o.focus ?? this.camera.dist, cauBlend: this.reset ? 1 : this.fluid.small ? 1 - (1 - o.cauBlend) ** 2 : o.cauBlend,
       taa: o.taa, reset: +this.reset, exposure: o.exposure * (wood ? 0.86 : room ? 0.68 + 0.3 * (1 - Math.min(1, Math.max(0, (this.camera.dist - 1.2) / 3.3))) : black ? 2.1 : 1) /* darker in the bedroom while its lamps are in view */, contrast: o.contrast, sat: o.sat, sharp: o.sharp, foamK: f.cfg.foam ? o.foam * 26 : 0, frame: this.frame, nBodies: f.bodyCount, hasSolid: +(f.prims.length > 0), sea, seaY, wood, rim: f.rimCells * f.h, room, black, mblur: o.mblur, metal: +!!f.scene?.metal, simDt: Math.min(0.05, Math.max(0, f.time - (this.simT ?? f.time))) }); this.simT = f.time;

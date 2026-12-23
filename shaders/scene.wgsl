@@ -30,8 +30,8 @@ fn hitOpaque(ro: vec3f, rd: vec3f, tmax: f32) -> Hit {
   for (var k = 0u; k < V.nBodies; k++) { let t = hitBody(bodies[k], ro, rd, h.t); if (t > 0.0) { h.t = t; h.id = BODY + i32(k); } }
   if (h.id >= BODY) { h.n = bodyNormal(bodies[h.id - BODY], ro + rd * h.t); }
   if (V.hasSolid > 0u) {
-    let b = boxHit(ro, rd, vec3f(0.0), L); var t = max(b.x, 0.0) + 1e-4; let te = min(b.y, h.t);
-    if (b.x < b.y) { for (var i = 0; i < 110 && t < te; i++) { let s = solidAt(ro + rd * t); if (s < 0.0012 + 0.0004 * t) { var n = solidN(ro + rd * t); if (i == 0 && b.x > 0.0) { n = boxN(ro + rd * t, vec3f(0.0), L); } h = Hit(t, n, SOLID); break; } t += max(s * 0.8, 0.002); } }
+    let b = boxHit(ro, rd, vec3f(0.0), L); let c = boxHit(ro, rd, V.solLo.xyz, V.solHi.xyz); let t0 = max(b.x, 0.0) + 1e-4; var t = max(t0, c.x); let te = min(min(b.y, c.y), h.t); // only in the box that holds all of it (fluid.js, writePrims)
+    if (b.x < b.y) { for (var i = 0; i < 110 && t < te; i++) { let s = solidAt(ro + rd * t); if (s < 0.0012 + 0.0004 * t) { var n = solidN(ro + rd * t); if (i == 0 && b.x > 0.0 && t == t0) { n = boxN(ro + rd * t, vec3f(0.0), L); } h = Hit(t, n, SOLID); break; } t += max(s * 0.8, 0.002); } }
   }
   return h;
 }
@@ -50,12 +50,13 @@ fn outPhi(q: vec3f) -> f32 {
   return textureSampleLevel(phiO, smp, (vec3f(vec3u(k & 15u, (k >> 4u) & 15u, k >> 8u)) * 10.0 + 1.0 + g - b * 8.0) / vec3f(160.0, 160.0, f32(MAXQ / 256 * 10)), 0.0).x;
 }
 fn anyPhi(q: vec3f, tank: bool) -> f32 { if (tank) { return phiAt(q); } return outPhi(q); }
-fn anyN(q: vec3f, tank: bool) -> vec3f {
-  var n = vec3f(0.0, 1e-6, 0.0); let F = vec3f(FN.x, outBox[1].w * 2.0 / V.h, FN.z);
-  for (var k = 0; k < 3; k++) { var a = q; var b = q; a[k] += 1.0; b[k] -= 1.0;
-    if (!tank) { if (all(a > vec3f(0.0)) && all(a < F)) { a[k] = -0.002; } if (all(b > vec3f(0.0)) && all(b < F)) { b[k] = F[k] + 0.002; } } // stay on this side of the glass
-    n[k] += (anyPhi(a, tank) - anyPhi(b, tank)) / max(a[k] - b[k], 0.05); }
-  return normalize(n);
+fn anyN(q: vec3f, tank: bool) -> vec3f { // all six looks go out at once: one after the other they would wait three times
+  var a = q + 1.0; var b = q - 1.0; var u: vec3f; var v: vec3f;
+  if (tank) { u = vec3f(phiAt(vec3f(a.x, q.yz)), phiAt(vec3f(q.x, a.y, q.z)), phiAt(vec3f(q.xy, a.z))); v = vec3f(phiAt(vec3f(b.x, q.yz)), phiAt(vec3f(q.x, b.y, q.z)), phiAt(vec3f(q.xy, b.z))); }
+  else { let F = vec3f(FN.x, outBox[1].w * 2.0 / V.h, FN.z); let i = (q > vec3f(0.0)) & (q < F); let o = i.yxx & i.zzy; // stay on this side of the glass
+    a = select(a, vec3f(-0.002), (a > vec3f(0.0)) & (a < F) & o); b = select(b, F + 0.002, (b > vec3f(0.0)) & (b < F) & o);
+    u = vec3f(outPhi(vec3f(a.x, q.yz)), outPhi(vec3f(q.x, a.y, q.z)), outPhi(vec3f(q.xy, a.z))); v = vec3f(outPhi(vec3f(b.x, q.yz)), outPhi(vec3f(q.x, b.y, q.z)), outPhi(vec3f(q.xy, b.z))); }
+  return normalize(vec3f(0.0, 1e-6, 0.0) + (u - v) / max(a - b, vec3f(0.05)));
 }
 var<private> bold = false; // hitWater: longer steps, for light and for whatever does not have to be sharp
 /// March to the next water interface, in the tank and around it. Brick distances skip empty air and solid water.
@@ -75,11 +76,11 @@ fn hitWater(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, maxit: i32) -> WHit {
     }
     let q = o + rd * t; var p = 0.0; let stop = select(select(1e9, bx, t < bx), by, now) + 0.002;
     if (now) {
-      let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let d = i32((bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))] >> sh) & 15u);
+      let p0 = phiAt(q); /* together with the mark of the brick */ let bc = clamp(vec3i(q) >> vec3u(3u), vec3i(0), BN - 1); let d = i32((bricksB[u32(bc.x + BN.x * (bc.y + BN.y * bc.z))] >> sh) & 15u);
       if (d > 0) { // leave the cube of (d-1) neighbouring pure bricks
         let m = max((vec3f(bc - (d - 1)) * 8.0 - q) * inv, (vec3f(bc + d) * 8.0 - q) * inv); prev = t; t = min(t + max(min(m.x, min(m.y, m.z)), 0.0) + 0.02, stop); continue;
       }
-      p = phiAt(q) * s;
+      p = p0 * s;
     } else {
       let c = floor((q + QO) / 8.0); let ob = outBrick(vec3i(c)); if (!inside && (ob & 0xffffu) == 0u) { let r = f32(max(ob >> 16u, 1u) - 1u) * 8.0; let l = c * 8.0 - QO; let m = max((l - r - q) * inv, (l + 8.0 + r - q) * inv); prev = t; t = min(t + max(min(m.x, min(m.y, m.z)), 0.0) + 0.02, stop); continue; }
       p = outPhi(q) * s;
@@ -88,8 +89,10 @@ fn hitWater(ro: vec3f, rd: vec3f, tmax: f32, inside: bool, maxit: i32) -> WHit {
     prev = t; t = min(t + select(clamp(p * 0.62, 0.3, 1.6), clamp(p * 0.9, 0.6, 2.5), bold), stop);
   }
   if (hit) {
-    var a = prev; var c = t; for (var i = 0; i < 6; i++) { let m = 0.5 * (a + c); if (anyPhi(o + rd * m, tank) * s < 0.0) { c = m; } else { a = m; } }
-    let tt = 0.5 * (a + c); return WHit(tt / sc, anyN(o + rd * tt, tank), 1);
+    // Where the straight line between the two sides crosses zero, twice; the side that stays counts half (Illinois), so that both close in.
+    var a = prev; var c = t; var fa = max(anyPhi(o + rd * a, tank) * s, 1e-4); var fc = min(anyPhi(o + rd * c, tank) * s, -1e-4);
+    for (var i = 0; i < 2; i++) { let m = mix(a, c, clamp(fa / (fa - fc), 0.02, 0.98)); let f = anyPhi(o + rd * m, tank) * s; if (f < 0.0) { c = m; fc = f; fa *= 0.5; } else { a = m; fa = max(f, 1e-6); fc *= 0.5; } }
+    let tt = mix(a, c, clamp(fa / (fa - fc), 0.0, 1.0)); return WHit(tt / sc, anyN(o + rd * tt, tank), 1);
   }
   if (inside && hi < tmax) { if (hi == b.y) { return WHit(hi, boxN(ro + rd * hi, vec3f(0.0), L), 2); } return WHit(hi, rd, 2); }
   return none;

@@ -72,8 +72,8 @@ export class Fluid {
     const F = this.fdims = dims.map(v => v * 2);
     gpu.texture('solidTex', 'r16float', F); gpu.texture('sA', 'rgba16float', F); gpu.texture('sB', 'rgba16float', F); gpu.res.cohT = gpu.res.sB; /* where the last frame's water lay: fluid.g2p */
     gpu.res.gridR = gpu.part(gpu.res.gridA, 'gridR', 'i32', 0, 2 * C); /* see fluid.p2gRho */ gpu.texture('velT', 'rgba16float', dims); if (small) gpu.texture('difT', 'rgba16float', dims); // fluid.blend
-    gpu.texture('phiTex', 'r16float', F); gpu.texture('phiTmp', 'r16float', F); gpu.texture('phiO', 'r16float', [160, 160, this.maxQ / 256 * 10]); gpu.texture('foamTex', 'r16float', F); gpu.texture('wetTex', 'rgba16float', px([1024, 768])); gpu.texture('wetTmp', 'rgba16float', px([1024, 768])); gpu.texture('dampTex', 'rgba8unorm', dims); gpu.texture('pudTex', 'rgba16float', px([4 * dims[0], 4 * dims[2]])); gpu.texture('paneTex', 'rg16float', px([4 * (dims[0] + dims[2]), dims[1]])); gpu.texture('bodyDamp', 'rgba8unorm', px([48 * 24, 48])); gpu.texture('cloudTex', 'rg16float', [96, 64, 64]); gpu.texture('mistTex', 'r16float', F.map(v => v / 4));
-    const RT = GPUTextureUsage; const fm = small ? 1024 : 3072; /* 3 mm: a phone never comes closer */ gpu.texture('foamMap', 'rgba16float', [fm, Math.round(fm * dims[2] / dims[0])], { usage: RT.STORAGE_BINDING | RT.TEXTURE_BINDING, mips: 5 });
+    gpu.texture('phiTex', 'r16float', F); gpu.texture('phiTmp', 'r16float', F); gpu.texture('phiO', 'r16float', [160, 160, this.maxQ / 256 * 10]); gpu.texture('foamTex', 'r16float', F); gpu.texture('wetTex', 'rgba16float', px([1024, 768])); gpu.texture('wetTmp', 'rgba16float', px([1024, 768])); gpu.texture('dampTex', 'rgba8unorm', dims); gpu.texture('pudTex', 'rgba16float', px([4 * dims[0], 4 * dims[2]])); gpu.texture('paneTex', 'rg16float', px([4 * (dims[0] + dims[2]), dims[1]])); gpu.texture('bodyDamp', 'rgba8unorm', px([48 * 24, 48])); gpu.texture('cloudTex', 'rg16float', [96, 64, 64]); gpu.texture('mistTex', 'r16float', F.map(v => v / 4)); if (!small) gpu.texture('aboveTex', 'rg16float', F.map(v => v / 4));
+    const RT = GPUTextureUsage; const fm = small ? 1024 : 3072; /* 3 mm: a phone never comes closer */ gpu.texture('foamMap', 'rgba16float', [fm, Math.round(fm * dims[2] / dims[0])], { usage: RT.STORAGE_BINDING | RT.TEXTURE_BINDING, mips: small ? 5 : 8 /* the last three for underFoam in light.wgsl */ });
     { const s = [1024 / half, Math.round(1024 / half * dims[2] / dims[0])], q = [2048 / half, Math.round(2048 / half * dims[2] / dims[0])]; gpu.texture('foamSp', 'rgba16float', q, { usage: RT.RENDER_ATTACHMENT | RT.TEXTURE_BINDING }); gpu.texture('flowA', 'rgba16float', s); gpu.texture('flowB', 'rgba16float', s); gpu.texture('laceTex', 'rgba16float', [1024 / half, 1024 / half], { mips: small ? 8 : 9 }); /* phones never look at the finest level */ gpu.texture('boilTex', 'rgba16float', [512, 512]); gpu.texture('topTex', 'rgba16float', [dims[0], dims[2]]); gpu.texture('foamQA', 'rgba16float', q); gpu.texture('foamQB', 'rgba16float', q); }
     gpu.sampler('smpL', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 8 }); this.Fl = gpu.uniform('Fl', { fresh: 'f32', boil: 'f32', pop: 'f32', holes: 'f32', shred: 'f32', stir: 'f32', shut: 'f32', fine: 'f32', beat: 'f32', gath: 'vec2f', sunk: 'f32', milk: 'f32', lump: 'f32' });
     gpu.sampler('smp', { magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
@@ -90,7 +90,7 @@ export class Fluid {
       g.load('cg.wgsl', { only: this.small ? ['down', 'deep', 'up', 'top', 'sums'] : ['coarsen', 'down', 'bottom', 'up', 'top', 'sums', 'gate', 'less', 'done'] }), g.load('cg.wgsl', { variant: 'LEVEL0', only: ['coarsen', 'down'] }), g.load('cg.wgsl', { variant: 'FIRST', only: ['sums', 'less'] }), g.load('cg.wgsl', { variant: this.small ? 'TWO' : 'LATE', only: ['done'] }), ...(this.small || this.levels.length % 2 ? [] : [g.load('cg.wgsl', { variant: 'ONE', only: ['coarsen'] })]),
       g.load('bodies.wgsl'), ...(this.small ? [] /* lite.wgsl draws neither drops nor puddles */ : [g.load('cling.wgsl'), g.load('glass.wgsl', { alias: { paneOut: 'paneTex' } }), g.load('puddle.wgsl', { alias: { out: 'pudTex' } }), g.load('damp.wgsl', { only: ['bodies'], alias: { out: 'bodyDamp' } })]), g.load('solids.wgsl', { alias: { out: 'solidTex' } }),
       g.load('surface.wgsl', { only: ['bin', 'look', 'kind', 'gather', 'sweep', 'blur3', 'brickDist'], alias: { out: 'sA', src: 'sB' } }),
-      g.load('surface.wgsl', { only: ['phi', 'smooth2', 'drops', 'mist', 'bricks'], alias: { out: 'phiTex', src: 'sA', phiT: 'phiTex', phiQi: 'phiQ' } }),
+      g.load('surface.wgsl', { only: ['phi', 'smooth2', 'drops', 'mist', 'bricks', 'above'], alias: { out: 'phiTex', src: 'sA', phiT: 'phiTex', phiQi: 'phiQ' } }),
       g.load('outlist.wgsl', { alias: { src: 'outTmp', dst: 'outIdx' } }), g.load('outer.wgsl', { alias: { out: 'phiO', fldI: 'fldQ', fldO: 'fldQ2', phiQi: 'phiQ', phiQo: 'phiQ2' } }),
       g.load('whitewater.wgsl', { alias: { out: 'foamTex' } }).then(() => g.renderPipeline('whitewater.lace', { targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] })),
       g.load('damp.wgsl', { only: ['solid'], alias: { out: 'dampTex' } }), g.load('foam.wgsl', { except: [this.small ? 'shrink' : 'shrink4'], alias: { laceIn: 'laceTex', foamIn: 'foamMap', map1: 'foamMap', map2: 'foamMap', map3: 'foamMap', map4: 'foamMap' } })]);
@@ -122,6 +122,12 @@ export class Fluid {
     const d = new Float32Array(MAX_PRIMS * 16);
     this.prims.forEach((p, i) => { d.set([...p.pos, PRIM[p.type], ...(p.size ?? [1, 1, 1]), p.blend ?? 0, ...(p.q ?? [0, 0, 0, 1]), p.mat ?? 0, p.op ?? 0, p.noise ?? 0, p.freq ?? 1], i * 16); });
     this.gpu.device.queue.writeBuffer(this.gpu.res.prims.buf, 0, d);
+    // The box that holds all of them, for the rays (hitOpaque in scene.wgsl). Shapes that cut away only make them smaller.
+    const lo = [1, 1, 1], hi = [0, 0, 0], top = this.size; let any = false;
+    for (const p of this.prims) { if (p.op) continue; const [a, b, c] = p.size ?? [1, 1, 1], s = { sphere: [a, a, a], cylinder: [a, b, a], torus: [a + b, b, a + b], tube: [a + c, b, a + c], plane: [99, 99, 99] }[p.type] ?? [a, b, c], [x, y, z, w] = p.q ?? [0, 0, 0, 1], m = (p.type === 'ellipsoid' ? 2 : 1.2) * (p.noise ?? 0) + 0.25 * (p.blend ?? 0) + 0.02 + this.h;
+      const r = [[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)], [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)], [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]].map(v => v.reduce((t, k, i) => t + Math.abs(k) * s[i], m));
+      for (let k = 0; k < 3; k++) { const l = Math.max(0, p.pos[k] - r[k]), u = Math.min(top[k], p.pos[k] + r[k]); lo[k] = any ? Math.min(lo[k], l) : l; hi[k] = any ? Math.max(hi[k], u) : u; } any = true; }
+    this.solBox = [lo, hi];
   }
   bakeSolids(enc) {
     const [NX, NY, NZ] = this.dims, F = this.fdims;
@@ -388,7 +394,7 @@ export class Fluid {
       const B = F.map(v => Math.ceil(v / 32)); p.run('surface.bricks', ...B, { src: R.phiTex });
       p.run('surface.brickDist', ...B, { axis: this.axes[0], src: R.bricksA, dst: R.bricksB });
       p.run('surface.brickDist', ...B, { axis: this.axes[1], src: R.bricksB, dst: R.bricksA });
-      p.run('surface.brickDist', ...B, { axis: this.axes[2], src: R.bricksA, dst: R.bricksB });
+      p.run('surface.brickDist', ...B, { axis: this.axes[2], src: R.bricksA, dst: R.bricksB }); if (!this.small) p.run('surface.above', Math.ceil(F[0] / 32), Math.ceil(F[2] / 32));
     });
   }
 
